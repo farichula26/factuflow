@@ -1,0 +1,107 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/farid/factuflow/internal/domain"
+)
+
+type Repo struct{ Pool *pgxpool.Pool }
+
+type Intento struct {
+	ComprobanteID, Op, Nivel, Resultado, Error string
+	HTTPStatus, DuracionMs                     int
+	CreatedAt                                  time.Time
+}
+
+type OutboxMsg struct {
+	ID         int64
+	Topic, Key string
+	Payload    []byte
+}
+
+type Filtro struct {
+	Tipo, Serie, Estado, Cliente string
+	Desde, Hasta                 *time.Time
+	Limit, Offset                int
+}
+
+type Serie struct {
+	ID                int
+	Tipo              domain.TipoComprobante
+	Serie             string
+	UltimoCorrelativo int
+	Activa, Bloqueada bool
+	MotivoBloqueo     string
+}
+
+type Cambios struct {
+	ProviderDocumentID, XMLURL, CDRURL *string
+	Notas, Faults                      []byte
+	PrimerPollAt                       *time.Time
+}
+
+// inTx ejecuta fn en una tx; rollback ante cualquier error.
+func (r *Repo) inTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("iniciar tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+func insertIntento(ctx context.Context, tx pgx.Tx, id string, in Intento, bodyPrevio []byte) error {
+	_, err := tx.Exec(ctx, `INSERT INTO intentos (comprobante_id, op, nivel, resultado, http_status, error, duracion_ms, body_previo)
+		VALUES ($1,$2,NULLIF($3,'')::int,NULLIF($4,''),NULLIF($5,0),NULLIF($6,''),NULLIF($7,0),$8)`,
+		id, in.Op, in.Nivel, in.Resultado, in.HTTPStatus, in.Error, in.DuracionMs, bodyPrevio)
+	if err != nil {
+		return fmt.Errorf("insertar intento: %w", err)
+	}
+	return nil
+}
+
+func insertOutbox(ctx context.Context, tx pgx.Tx, topic, key string, payload []byte) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO outbox (topic, key, payload) VALUES ($1,$2,$3)`, topic, key, payload); err != nil {
+		return fmt.Errorf("insertar outbox: %w", err)
+	}
+	return nil
+}
+
+func notFound(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrNoEncontrado
+	}
+	return err
+}
+
+func (r *Repo) Intentos(ctx context.Context, id string) ([]Intento, error) {
+	rows, err := r.Pool.Query(ctx, `SELECT comprobante_id::text, op, COALESCE(nivel::text,''), COALESCE(resultado,''),
+		COALESCE(http_status,0), COALESCE(error,''), COALESCE(duracion_ms,0), created_at
+		FROM intentos WHERE comprobante_id=$1 ORDER BY id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("listar intentos: %w", err)
+	}
+	defer rows.Close()
+	var out []Intento
+	for rows.Next() {
+		var i Intento
+		if err := rows.Scan(&i.ComprobanteID, &i.Op, &i.Nivel, &i.Resultado, &i.HTTPStatus, &i.Error, &i.DuracionMs, &i.CreatedAt); err != nil {
+			return nil, fmt.Errorf("leer intento: %w", err)
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
+}

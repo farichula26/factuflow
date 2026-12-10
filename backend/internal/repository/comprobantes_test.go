@@ -1,0 +1,271 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+
+	"github.com/farid/factuflow/internal/domain"
+)
+
+const ruc = "20123456789"
+
+func d(s string) decimal.Decimal { return decimal.RequireFromString(s) }
+
+func nuevoRepo(t *testing.T) (*Repo, *pgxpool.Pool) {
+	pool := testPool(t)
+	r := &Repo{Pool: pool}
+	if err := r.UpsertSerie(context.Background(), domain.TipoFactura, "F001"); err != nil {
+		t.Fatal(err)
+	}
+	return r, pool
+}
+
+func muestra() (domain.Comprobante, domain.Totales) {
+	it := domain.Item{Descripcion: "Servicio", Unidad: "ZZ", Cantidad: d("2"), ValorUnitario: d("100"), Afectacion: domain.AfectacionGravado}
+	c := domain.Comprobante{
+		Tipo: domain.TipoFactura, Serie: "F001", FechaEmision: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), Moneda: "PEN",
+		Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100070970", Nombre: "ACME SAC", Email: "a@b.pe"},
+		Items:   []domain.Item{it}, FormaPago: "Credito",
+		Cuotas:     []domain.Cuota{{Numero: 1, Monto: d("236"), Vencimiento: time.Date(2027, 1, 9, 0, 0, 0, 0, time.UTC)}},
+		Detraccion: &domain.Detraccion{Codigo: "037", Porcentaje: d("12"), CuentaBN: "00-123", MedioPago: "001"},
+	}
+	t := domain.Totales{
+		Lineas:  []domain.Linea{{Item: it, ValorVenta: d("200"), IGV: d("36"), PrecioUnitario: d("118"), Total: d("236")}},
+		Gravada: d("200"), IGV: d("36"), Total: d("236"), Detraccion: d("28"),
+	}
+	return c, t
+}
+
+func crear(r *Repo, c domain.Comprobante, t domain.Totales) (domain.Comprobante, error) {
+	return r.CrearComprobante(context.Background(), c, t, ruc,
+		func(c domain.Comprobante) ([]byte, error) { return []byte(fmt.Sprintf(`{"n":%d}`, c.Correlativo)), nil },
+		"cpe.emit", func(id, fn string) []byte { return []byte(fmt.Sprintf(`{"id":%q,"fileName":%q}`, id, fn)) })
+}
+
+func count(t *testing.T, pool *pgxpool.Pool, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestReservarCorrelativoConcurrente(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	c, tot := muestra()
+	c.FormaPago, c.Cuotas, c.Detraccion = "Contado", nil, nil
+	const n = 50
+	var wg sync.WaitGroup
+	res := make(chan int, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := crear(r, c, tot)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			res <- out.Correlativo
+		}()
+	}
+	wg.Wait()
+	close(res)
+	var got []int
+	for v := range res {
+		got = append(got, v)
+	}
+	sort.Ints(got)
+	if len(got) != n {
+		t.Fatalf("creados %d", len(got))
+	}
+	for i, v := range got {
+		if v != i+1 {
+			t.Fatalf("correlativos no contiguos: %v", got)
+		}
+	}
+	if c := count(t, pool, `SELECT count(*) FROM outbox`); c != n {
+		t.Fatalf("outbox = %d", c)
+	}
+}
+
+func TestCrearComprobanteSerieBloqueada(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	ctx := context.Background()
+	ss, _ := r.Series(ctx)
+	if err := r.BloquearSerie(ctx, ss[0].ID, "prueba"); err != nil {
+		t.Fatal(err)
+	}
+	c, tot := muestra()
+	if _, err := crear(r, c, tot); !errors.Is(err, domain.ErrSerieBloqueada) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := count(t, pool, `SELECT ultimo_correlativo FROM series`); n != 0 {
+		t.Fatalf("ultimo = %d", n)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM outbox`); n != 0 {
+		t.Fatalf("outbox = %d", n)
+	}
+}
+
+func TestCrearComprobanteRollback(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	c, tot := muestra()
+	_, err := r.CrearComprobante(context.Background(), c, tot, ruc,
+		func(domain.Comprobante) ([]byte, error) { return nil, errors.New("boom") }, "cpe.emit", func(string, string) []byte { return []byte(`{}`) })
+	if err == nil {
+		t.Fatal("esperaba error")
+	}
+	if count(t, pool, `SELECT ultimo_correlativo FROM series`) != 0 || count(t, pool, `SELECT count(*) FROM comprobantes`) != 0 {
+		t.Fatal("quedó estado persistido")
+	}
+}
+
+func TestCrearYObtenerRoundTrip(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	out, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Correlativo != 1 || out.Estado != domain.EstadoEncolado || out.ID == "" {
+		t.Fatalf("out = %+v", out)
+	}
+	g, gt, err := r.Obtener(ctx, out.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Correlativo != 1 || g.Estado != domain.EstadoEncolado || g.Cliente.NumDoc != "20100070970" || g.Cliente.Email != "a@b.pe" || g.Version != 1 {
+		t.Fatalf("g = %+v", g)
+	}
+	if len(g.Items) != 1 || !g.Items[0].Cantidad.Equal(d("2")) || g.Items[0].Afectacion != domain.AfectacionGravado {
+		t.Fatalf("items = %+v", g.Items)
+	}
+	if len(g.Cuotas) != 1 || !g.Cuotas[0].Monto.Equal(d("236")) || !g.Cuotas[0].Vencimiento.Equal(c.Cuotas[0].Vencimiento) {
+		t.Fatalf("cuotas = %+v", g.Cuotas)
+	}
+	if g.Detraccion == nil || g.Detraccion.Codigo != "037" || !g.Detraccion.Porcentaje.Equal(d("12")) || !gt.Detraccion.Equal(d("28")) {
+		t.Fatalf("detraccion = %+v / %s", g.Detraccion, gt.Detraccion)
+	}
+	if !gt.Total.Equal(d("236")) || !gt.IGV.Equal(d("36")) || !gt.Gravada.Equal(d("200")) || len(gt.Lineas) != 1 || !gt.Lineas[0].ValorVenta.Equal(d("200")) {
+		t.Fatalf("totales = %+v", gt)
+	}
+	fn, body, err := r.DocumentBody(ctx, out.ID)
+	if err != nil || fn != "20123456789-01-F001-00000001" || string(body) != `{"n": 1}` {
+		t.Fatalf("fn=%s body=%s err=%v", fn, body, err)
+	}
+	if _, _, err := r.Obtener(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, domain.ErrNoEncontrado) {
+		t.Fatalf("err = %v", err)
+	}
+	if ls, n, err := r.Listar(ctx, Filtro{Estado: "ENCOLADO", Cliente: "acme"}); err != nil || n != 1 || len(ls) != 1 {
+		t.Fatalf("listar = %v %d %v", ls, n, err)
+	}
+}
+
+func TestTransicionarEstadoInvalido(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	out, _ := crear(r, c, tot)
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado, Cambios{}, Intento{Op: "envio"}); err != nil {
+		t.Fatal(err)
+	}
+	err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEnviando}, domain.EstadoError, Cambios{}, Intento{Op: "envio"})
+	if !errors.Is(err, domain.ErrEstadoInvalido) {
+		t.Fatalf("err = %v", err)
+	}
+	var e string
+	_ = pool.QueryRow(ctx, `SELECT estado FROM comprobantes WHERE id=$1`, out.ID).Scan(&e)
+	if e != "ACEPTADO" {
+		t.Fatalf("estado = %s", e)
+	}
+	if err := r.Transicionar(ctx, "00000000-0000-0000-0000-000000000000", nil, domain.EstadoError, Cambios{}, Intento{}); !errors.Is(err, domain.ErrNoEncontrado) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEditarYReencolar(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	out, _ := crear(r, c, tot)
+	body := []byte(`{"n":"nuevo"}`)
+	if err := r.Editar(ctx, out.ID, c, tot, body, "cpe.emit", []byte(`{}`)); !errors.Is(err, domain.ErrEstadoInvalido) {
+		t.Fatalf("editar en ENCOLADO: %v", err)
+	}
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, Intento{Op: "envio", Error: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Editar(ctx, out.ID, c, tot, body, "cpe.emit", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	g, _, _ := r.Obtener(ctx, out.ID)
+	if g.Correlativo != 1 || g.Version != 2 || g.Estado != domain.EstadoEncolado {
+		t.Fatalf("g = %+v", g)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE op='edicion' AND body_previo->>'n'='1'`); n != 1 {
+		t.Fatalf("intento edicion con body previo = %d", n)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM outbox`); n != 2 {
+		t.Fatalf("outbox = %d", n)
+	}
+	// Reencolar desde DLQ
+	_ = r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoDLQ, Cambios{}, Intento{Op: "dlq"})
+	if err := r.Reencolar(ctx, out.ID, []domain.Estado{domain.EstadoDLQ}, "cpe.emit", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE op='reenvio'`); n != 1 {
+		t.Fatalf("reenvio = %d", n)
+	}
+}
+
+func TestPendientesOutboxSkipLocked(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	for i := 0; i < 4; i++ {
+		if _, err := crear(r, c, tot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx1, m1, err := r.PendientesOutbox(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx2, m2, err := r.PendientesOutbox(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int64]bool{}
+	for _, m := range append(append([]OutboxMsg{}, m1...), m2...) {
+		if seen[m.ID] {
+			t.Fatalf("id %d duplicado", m.ID)
+		}
+		seen[m.ID] = true
+	}
+	if len(seen) != 4 {
+		t.Fatalf("vistos = %d", len(seen))
+	}
+	if err := r.MarcarPublicados(ctx, tx1, []int64{m1[0].ID, m1[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx1.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = tx2.Rollback(ctx)
+	tx3, m3, _ := r.PendientesOutbox(ctx, 10)
+	defer tx3.Rollback(ctx) //nolint:errcheck
+	if len(m3) != 2 {
+		t.Fatalf("pendientes = %d", len(m3))
+	}
+}

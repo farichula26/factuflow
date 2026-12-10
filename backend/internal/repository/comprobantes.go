@@ -1,0 +1,375 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"github.com/farid/factuflow/internal/domain"
+)
+
+// Formas jsonb de detracción/retención/percepción: incluyen el monto calculado en Totales.
+type detJSON struct {
+	Codigo, CuentaBN, MedioPago string
+	Porcentaje, Monto           decimal.Decimal
+}
+type retJSON struct{ Porcentaje, Monto decimal.Decimal }
+type perJSON struct {
+	Codigo             string
+	Porcentaje, Monto  decimal.Decimal
+	TotalConPercepcion decimal.Decimal
+}
+
+func jsonOpt(v any, ok bool) ([]byte, error) {
+	if !ok {
+		return nil, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("serializar jsonb: %w", err)
+	}
+	return b, nil
+}
+
+func jsonbs(c domain.Comprobante, t domain.Totales) (det, ret, per []byte, err error) {
+	if c.Detraccion != nil {
+		d := c.Detraccion
+		if det, err = jsonOpt(detJSON{d.Codigo, d.CuentaBN, d.MedioPago, d.Porcentaje, t.Detraccion}, true); err != nil {
+			return
+		}
+	}
+	if c.Retencion != nil {
+		if ret, err = jsonOpt(retJSON{c.Retencion.Porcentaje, t.Retencion}, true); err != nil {
+			return
+		}
+	}
+	if c.Percepcion != nil {
+		p := c.Percepcion
+		per, err = jsonOpt(perJSON{p.Codigo, p.Porcentaje, t.Percepcion, t.TotalConPercepcion}, true)
+	}
+	return
+}
+
+// guardarDetalle reemplaza ítems y cuotas del comprobante.
+func guardarDetalle(ctx context.Context, tx pgx.Tx, id string, c domain.Comprobante, t domain.Totales) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM comprobante_items WHERE comprobante_id=$1`, id); err != nil {
+		return fmt.Errorf("borrar ítems: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM comprobante_cuotas WHERE comprobante_id=$1`, id); err != nil {
+		return fmt.Errorf("borrar cuotas: %w", err)
+	}
+	for i, l := range t.Lineas {
+		if _, err := tx.Exec(ctx, `INSERT INTO comprobante_items
+			(comprobante_id, orden, descripcion, unidad, cantidad, valor_unitario, descuento, afectacion_igv, igv, valor_venta, precio_unitario)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			id, i+1, l.Descripcion, l.Unidad, l.Cantidad, l.ValorUnitario, l.Descuento, string(l.Afectacion), l.IGV, l.ValorVenta, l.PrecioUnitario); err != nil {
+			return fmt.Errorf("insertar ítem %d: %w", i+1, err)
+		}
+	}
+	for _, q := range c.Cuotas {
+		if _, err := tx.Exec(ctx, `INSERT INTO comprobante_cuotas (comprobante_id, numero, monto, fecha_vencimiento) VALUES ($1,$2,$3,$4)`,
+			id, q.Numero, q.Monto, q.Vencimiento); err != nil {
+			return fmt.Errorf("insertar cuota %d: %w", q.Numero, err)
+		}
+	}
+	return nil
+}
+
+func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t domain.Totales, ruc string,
+	documentBody func(domain.Comprobante) ([]byte, error), outboxTopic string, outboxPayload func(id string, fileName string) []byte) (domain.Comprobante, error) {
+	det, ret, per, err := jsonbs(c, t)
+	if err != nil {
+		return c, err
+	}
+	err = r.inTx(ctx, func(tx pgx.Tx) error {
+		var ultimo int
+		var bloqueada bool
+		if err := tx.QueryRow(ctx, `SELECT ultimo_correlativo, bloqueada FROM series WHERE tipo=$1 AND serie=$2 FOR UPDATE`,
+			string(c.Tipo), c.Serie).Scan(&ultimo, &bloqueada); err != nil {
+			return fmt.Errorf("reservar serie %s: %w", c.Serie, notFound(err))
+		}
+		if bloqueada {
+			return fmt.Errorf("serie %s: %w", c.Serie, domain.ErrSerieBloqueada)
+		}
+		c.Correlativo = ultimo + 1
+		body, err := documentBody(c)
+		if err != nil {
+			return fmt.Errorf("construir documentBody: %w", err)
+		}
+		fileName := domain.FileName(ruc, c.Tipo, c.Serie, c.Correlativo)
+		var refTipo, refSerie, motCod, motDesc *string
+		var refCorr *int
+		if r := c.Referencia; r != nil {
+			rt := string(r.Tipo)
+			refTipo, refSerie, refCorr, motCod, motDesc = &rt, &r.Serie, &r.Correlativo, &r.MotivoCodigo, &r.MotivoDesc
+		}
+		var tc *decimal.Decimal
+		if c.TipoCambio.IsPositive() {
+			tc = &c.TipoCambio
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO comprobantes
+			(tipo, serie, correlativo, file_name, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc, cliente_nombre, cliente_email,
+			 gravada, exonerada, inafecta, igv, total, estado, document_body, ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc,
+			 tipo_operacion, tipo_cambio, forma_pago, descuento_global, detraccion, retencion, percepcion)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,$12,$13,$14,$15,'ENCOLADO',$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+			RETURNING id::text`,
+			string(c.Tipo), c.Serie, c.Correlativo, fileName, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
+			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, body, refTipo, refSerie, refCorr, motCod, motDesc,
+			c.TipoOperacion(), tc, c.FormaPago, t.DescuentoGlobal, det, ret, per).Scan(&c.ID); err != nil {
+			return fmt.Errorf("insertar comprobante: %w", err)
+		}
+		if err := guardarDetalle(ctx, tx, c.ID, c, t); err != nil {
+			return err
+		}
+		if err := insertOutbox(ctx, tx, outboxTopic, fileName, outboxPayload(c.ID, fileName)); err != nil {
+			return err
+		}
+		if err := insertIntento(ctx, tx, c.ID, Intento{Op: "crear"}, nil); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE series SET ultimo_correlativo=$1 WHERE tipo=$2 AND serie=$3`, c.Correlativo, string(c.Tipo), c.Serie); err != nil {
+			return fmt.Errorf("actualizar correlativo: %w", err)
+		}
+		c.Estado = domain.EstadoEncolado
+		c.Version = 1
+		return nil
+	})
+	if err != nil {
+		return domain.Comprobante{}, err
+	}
+	return c, nil
+}
+
+const selectCols = `id::text, tipo, serie, correlativo, fecha_emision, moneda, COALESCE(tipo_cambio,0), cliente_tipo_doc, cliente_num_doc,
+	cliente_nombre, COALESCE(cliente_email,''), gravada, exonerada, inafecta, igv, total, descuento_global, forma_pago, estado,
+	COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), version,
+	ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc, detraccion, retencion, percepcion`
+
+func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error) {
+	var c domain.Comprobante
+	var t domain.Totales
+	var tipo, estado string
+	var refTipo, refSerie, motCod, motDesc *string
+	var refCorr *int
+	var det, ret, per []byte
+	err := r.Pool.QueryRow(ctx, `SELECT `+selectCols+` FROM comprobantes WHERE id=$1`, id).Scan(
+		&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.TipoCambio, &c.Cliente.TipoDoc, &c.Cliente.NumDoc,
+		&c.Cliente.Nombre, &c.Cliente.Email, &t.Gravada, &t.Exonerada, &t.Inafecta, &t.IGV, &t.Total, &c.DescuentoGlobal, &c.FormaPago, &estado,
+		&c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Version, &refTipo, &refSerie, &refCorr, &motCod, &motDesc, &det, &ret, &per)
+	if err != nil {
+		return c, t, fmt.Errorf("obtener comprobante %s: %w", id, notFound(err))
+	}
+	c.Tipo, c.Estado, t.DescuentoGlobal = domain.TipoComprobante(tipo), domain.Estado(estado), c.DescuentoGlobal
+	if refTipo != nil {
+		c.Referencia = &domain.Referencia{Tipo: domain.TipoComprobante(*refTipo), Serie: *refSerie, Correlativo: *refCorr, MotivoCodigo: *motCod, MotivoDesc: *motDesc}
+	}
+	if det != nil {
+		var d detJSON
+		if err := json.Unmarshal(det, &d); err != nil {
+			return c, t, fmt.Errorf("leer detracción: %w", err)
+		}
+		c.Detraccion, t.Detraccion = &domain.Detraccion{Codigo: d.Codigo, Porcentaje: d.Porcentaje, CuentaBN: d.CuentaBN, MedioPago: d.MedioPago}, d.Monto
+	}
+	if ret != nil {
+		var d retJSON
+		if err := json.Unmarshal(ret, &d); err != nil {
+			return c, t, fmt.Errorf("leer retención: %w", err)
+		}
+		c.Retencion, t.Retencion = &domain.Retencion{Porcentaje: d.Porcentaje}, d.Monto
+	}
+	if per != nil {
+		var d perJSON
+		if err := json.Unmarshal(per, &d); err != nil {
+			return c, t, fmt.Errorf("leer percepción: %w", err)
+		}
+		c.Percepcion, t.Percepcion, t.TotalConPercepcion = &domain.Percepcion{Codigo: d.Codigo, Porcentaje: d.Porcentaje}, d.Monto, d.TotalConPercepcion
+	}
+
+	rows, err := r.Pool.Query(ctx, `SELECT descripcion, unidad, cantidad, valor_unitario, descuento, afectacion_igv, igv, valor_venta, precio_unitario
+		FROM comprobante_items WHERE comprobante_id=$1 ORDER BY orden`, id)
+	if err != nil {
+		return c, t, fmt.Errorf("leer ítems: %w", err)
+	}
+	for rows.Next() {
+		var l domain.Linea
+		var af string
+		if err := rows.Scan(&l.Descripcion, &l.Unidad, &l.Cantidad, &l.ValorUnitario, &l.Descuento, &af, &l.IGV, &l.ValorVenta, &l.PrecioUnitario); err != nil {
+			rows.Close()
+			return c, t, fmt.Errorf("leer ítem: %w", err)
+		}
+		l.Afectacion = domain.Afectacion(af)
+		l.Total = l.ValorVenta.Add(l.IGV)
+		c.Items = append(c.Items, l.Item)
+		t.Lineas = append(t.Lineas, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return c, t, fmt.Errorf("leer ítems: %w", err)
+	}
+	crows, err := r.Pool.Query(ctx, `SELECT numero, monto, fecha_vencimiento FROM comprobante_cuotas WHERE comprobante_id=$1 ORDER BY numero`, id)
+	if err != nil {
+		return c, t, fmt.Errorf("leer cuotas: %w", err)
+	}
+	defer crows.Close()
+	for crows.Next() {
+		var q domain.Cuota
+		if err := crows.Scan(&q.Numero, &q.Monto, &q.Vencimiento); err != nil {
+			return c, t, fmt.Errorf("leer cuota: %w", err)
+		}
+		c.Cuotas = append(c.Cuotas, q)
+	}
+	return c, t, crows.Err()
+}
+
+func (r *Repo) DocumentBody(ctx context.Context, id string) (string, []byte, error) {
+	var fn string
+	var body []byte
+	if err := r.Pool.QueryRow(ctx, `SELECT file_name, document_body FROM comprobantes WHERE id=$1`, id).Scan(&fn, &body); err != nil {
+		return "", nil, fmt.Errorf("obtener documentBody %s: %w", id, notFound(err))
+	}
+	return fn, body, nil
+}
+
+// Listar devuelve la página pedida (sin ítems) y el total que cumple el filtro.
+func (r *Repo) Listar(ctx context.Context, f Filtro) ([]domain.Comprobante, int, error) {
+	var where []string
+	var args []any
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where = append(where, fmt.Sprintf(cond, len(args)))
+	}
+	if f.Tipo != "" {
+		add("tipo=$%d", f.Tipo)
+	}
+	if f.Serie != "" {
+		add("serie=$%d", f.Serie)
+	}
+	if f.Estado != "" {
+		add("estado=$%d", f.Estado)
+	}
+	if f.Cliente != "" {
+		add("(cliente_nombre ILIKE '%%'||$%[1]d||'%%' OR cliente_num_doc=$%[1]d)", f.Cliente)
+	}
+	if f.Desde != nil {
+		add("fecha_emision>=$%d", *f.Desde)
+	}
+	if f.Hasta != nil {
+		add("fecha_emision<=$%d", *f.Hasta)
+	}
+	w := ""
+	if len(where) > 0 {
+		w = " WHERE " + strings.Join(where, " AND ")
+	}
+	var total int
+	if err := r.Pool.QueryRow(ctx, `SELECT count(*) FROM comprobantes`+w, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("contar comprobantes: %w", err)
+	}
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
+	args = append(args, f.Limit, f.Offset)
+	rows, err := r.Pool.Query(ctx, fmt.Sprintf(`SELECT id::text, tipo, serie, correlativo, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc,
+		cliente_nombre, estado, version FROM comprobantes%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listar comprobantes: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Comprobante
+	for rows.Next() {
+		var c domain.Comprobante
+		var tipo, estado string
+		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version); err != nil {
+			return nil, 0, fmt.Errorf("leer comprobante: %w", err)
+		}
+		c.Tipo, c.Estado = domain.TipoComprobante(tipo), domain.Estado(estado)
+		out = append(out, c)
+	}
+	return out, total, rows.Err()
+}
+
+// lockEstado bloquea la fila y verifica que su estado esté en desde.
+func lockEstado(ctx context.Context, tx pgx.Tx, id string, desde []domain.Estado) error {
+	var cur string
+	if err := tx.QueryRow(ctx, `SELECT estado FROM comprobantes WHERE id=$1 FOR UPDATE`, id).Scan(&cur); err != nil {
+		return fmt.Errorf("bloquear comprobante %s: %w", id, notFound(err))
+	}
+	for _, d := range desde {
+		if string(d) == cur {
+			return nil
+		}
+	}
+	return fmt.Errorf("estado %s: %w", cur, domain.ErrEstadoInvalido)
+}
+
+func (r *Repo) Transicionar(ctx context.Context, id string, desde []domain.Estado, a domain.Estado, set Cambios, in Intento) error {
+	return r.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockEstado(ctx, tx, id, desde); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado=$2,
+			provider_document_id=COALESCE($3,provider_document_id), xml_url=COALESCE($4,xml_url), cdr_url=COALESCE($5,cdr_url),
+			notas=COALESCE($6,notas), faults=COALESCE($7,faults), primer_poll_at=COALESCE($8,primer_poll_at), updated_at=now()
+			WHERE id=$1`, id, string(a), set.ProviderDocumentID, set.XMLURL, set.CDRURL, set.Notas, set.Faults, set.PrimerPollAt); err != nil {
+			return fmt.Errorf("actualizar estado: %w", err)
+		}
+		return insertIntento(ctx, tx, id, in, nil)
+	})
+}
+
+// Reencolar vuelve a ENCOLADO conservando el número y deja el mensaje en outbox.
+func (r *Repo) Reencolar(ctx context.Context, id string, desde []domain.Estado, outboxTopic string, payload []byte) error {
+	return r.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockEstado(ctx, tx, id, desde); err != nil {
+			return err
+		}
+		var fn string
+		if err := tx.QueryRow(ctx, `UPDATE comprobantes SET estado='ENCOLADO', updated_at=now() WHERE id=$1 RETURNING file_name`, id).Scan(&fn); err != nil {
+			return fmt.Errorf("reencolar: %w", err)
+		}
+		if err := insertOutbox(ctx, tx, outboxTopic, fn, payload); err != nil {
+			return err
+		}
+		return insertIntento(ctx, tx, id, Intento{Op: "reenvio"}, nil)
+	})
+}
+
+// Editar reemplaza contenido de un CPE en ERROR|EXCEPCION y lo reencola con el mismo número.
+func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t domain.Totales, body []byte, outboxTopic string, payload []byte) error {
+	det, ret, per, err := jsonbs(c, t)
+	if err != nil {
+		return err
+	}
+	return r.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockEstado(ctx, tx, id, []domain.Estado{domain.EstadoError, domain.EstadoExcepcion}); err != nil {
+			return err
+		}
+		var prev []byte
+		var fn string
+		if err := tx.QueryRow(ctx, `SELECT file_name, document_body FROM comprobantes WHERE id=$1`, id).Scan(&fn, &prev); err != nil {
+			return fmt.Errorf("leer body previo: %w", err)
+		}
+		var tc *decimal.Decimal
+		if c.TipoCambio.IsPositive() {
+			tc = &c.TipoCambio
+		}
+		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado='ENCOLADO', version=version+1, updated_at=now(), document_body=$2,
+			fecha_emision=$3, moneda=$4, cliente_tipo_doc=$5, cliente_num_doc=$6, cliente_nombre=$7, cliente_email=NULLIF($8,''),
+			gravada=$9, exonerada=$10, inafecta=$11, igv=$12, total=$13, descuento_global=$14, forma_pago=$15, tipo_cambio=$16,
+			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20
+			WHERE id=$1`, id, body, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
+			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, t.DescuentoGlobal, c.FormaPago, tc, c.TipoOperacion(), det, ret, per); err != nil {
+			return fmt.Errorf("actualizar comprobante: %w", err)
+		}
+		if err := guardarDetalle(ctx, tx, id, c, t); err != nil {
+			return err
+		}
+		if err := insertOutbox(ctx, tx, outboxTopic, fn, payload); err != nil {
+			return err
+		}
+		return insertIntento(ctx, tx, id, Intento{Op: "edicion"}, prev)
+	})
+}
