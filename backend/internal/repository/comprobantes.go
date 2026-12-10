@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
@@ -315,12 +316,24 @@ func (r *Repo) Transicionar(ctx context.Context, id string, desde []domain.Estad
 		}
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado=$2,
 			provider_document_id=COALESCE($3,provider_document_id), xml_url=COALESCE($4,xml_url), cdr_url=COALESCE($5,cdr_url),
-			notas=COALESCE($6,notas), faults=COALESCE($7,faults), primer_poll_at=COALESCE($8,primer_poll_at), updated_at=now()
+			notas=COALESCE($6,notas), faults=COALESCE($7,faults), primer_poll_at=COALESCE($8,primer_poll_at), updated_at=now(),
+			lease_until=NULL
 			WHERE id=$1`, id, string(a), set.ProviderDocumentID, set.XMLURL, set.CDRURL, set.Notas, set.Faults, set.PrimerPollAt); err != nil {
 			return fmt.Errorf("actualizar estado: %w", err)
 		}
 		return insertIntento(ctx, tx, id, in, nil)
 	})
+}
+
+// Reclamar toma el envío de un CPE (ENCOLADO|ENVIANDO → ENVIANDO) por lease, si nadie más lo tiene vigente.
+// Transicionar libera el lease. ok=false si el estado no es reclamable o hay un lease vigente.
+func (r *Repo) Reclamar(ctx context.Context, id string, lease time.Duration) (bool, error) {
+	tag, err := r.Pool.Exec(ctx, `UPDATE comprobantes SET estado='ENVIANDO', lease_until=now() + $2 * interval '1 millisecond', updated_at=now()
+		WHERE id=$1 AND estado IN ('ENCOLADO','ENVIANDO') AND (lease_until IS NULL OR lease_until < now())`, id, lease.Milliseconds())
+	if err != nil {
+		return false, fmt.Errorf("reclamar %s: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // reenviables restringe desde a {ERROR, EXCEPCION, DLQ}, sin importar lo que pase el llamador.
@@ -345,7 +358,9 @@ func (r *Repo) Reencolar(ctx context.Context, id string, desde []domain.Estado, 
 		if err := tx.QueryRow(ctx, `UPDATE comprobantes SET estado='ENCOLADO', updated_at=now(),
 			provider_document_id=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE provider_document_id END,
 			xml_url=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE xml_url END,
-			cdr_url=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE cdr_url END
+			cdr_url=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE cdr_url END,
+			notas=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE notas END,
+			faults=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE faults END
 			WHERE id=$1 RETURNING file_name`, id).Scan(&fn); err != nil {
 			return fmt.Errorf("reencolar: %w", err)
 		}
@@ -382,7 +397,7 @@ func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t do
 			refTipo, refSerie, refCorr, motCod, motDesc = &rt, &r.Serie, &r.Correlativo, &r.MotivoCodigo, &r.MotivoDesc
 		}
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado='ENCOLADO', version=version+1, updated_at=now(), document_body=$2,
-			provider_document_id=NULL, xml_url=NULL, cdr_url=NULL,
+			provider_document_id=NULL, xml_url=NULL, cdr_url=NULL, notas=NULL, faults=NULL,
 			fecha_emision=$3, moneda=$4, cliente_tipo_doc=$5, cliente_num_doc=$6, cliente_nombre=$7, cliente_email=NULLIF($8,''),
 			gravada=$9, exonerada=$10, inafecta=$11, igv=$12, total=$13, descuento_global=$14, forma_pago=$15, tipo_cambio=$16,
 			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20, neto_pendiente=$21, total_con_percepcion=$22,

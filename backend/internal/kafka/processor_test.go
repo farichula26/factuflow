@@ -33,6 +33,7 @@ type fakeStore struct {
 	notas    []byte
 	faults   []byte
 	intentos []repository.Intento
+	lease    time.Time // lease_until; el reloj del fake es t0
 }
 
 func newFakeStore(estado domain.Estado) *fakeStore {
@@ -53,6 +54,14 @@ func (s *fakeStore) DocumentBody(_ context.Context, id string) (string, []byte, 
 	return s.fileName, []byte(`{}`), nil
 }
 
+func (s *fakeStore) Reclamar(_ context.Context, _ string, lease time.Duration) (bool, error) {
+	if (s.c.Estado != domain.EstadoEncolado && s.c.Estado != domain.EstadoEnviando) || s.lease.After(t0) {
+		return false, nil
+	}
+	s.c.Estado, s.lease = domain.EstadoEnviando, t0.Add(lease)
+	return true, nil
+}
+
 func (s *fakeStore) Transicionar(_ context.Context, _ string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error {
 	cur := s.c.Estado
 	if (cur == domain.EstadoAceptado || cur == domain.EstadoRechazado) && a != cur {
@@ -61,7 +70,7 @@ func (s *fakeStore) Transicionar(_ context.Context, _ string, desde []domain.Est
 	if !slices.Contains(desde, cur) {
 		return fmt.Errorf("estado %s: %w", cur, domain.ErrEstadoInvalido)
 	}
-	s.c.Estado = a
+	s.c.Estado, s.lease = a, time.Time{}
 	if set.ProviderDocumentID != nil {
 		s.c.ProviderDocumentID = *set.ProviderDocumentID
 	}
@@ -197,7 +206,7 @@ func TestProcessorSendTransitorioHastaDLQ(t *testing.T) {
 	for _, in := range st.intentos {
 		niveles = append(niveles, in.Nivel+":"+in.Resultado)
 	}
-	want := []string{"emit:enviando", "emit:transitorio", "1m:transitorio", "5m:transitorio", "30m:dlq"}
+	want := []string{"emit:transitorio", "1m:transitorio", "5m:transitorio", "30m:dlq"}
 	if !slices.Equal(niveles, want) {
 		t.Errorf("intentos = %v, want %v", niveles, want)
 	}
@@ -287,6 +296,40 @@ type findFalla struct{ *mock.Mock }
 
 func (findFalla) FindBySerieNumero(context.Context, string, string, int) (*provider.Documento, error) {
 	return nil, &provider.TransientError{HTTPStatus: 503, Err: fmt.Errorf("getAll caído")}
+}
+
+// Otro handler (rebalanceo, cadena duplicada) tiene el envío en curso: no se busca ni se envía,
+// pero el mensaje se difiere un lease para no perder el CPE si ese handler murió.
+func TestProcessorEnviandoConLeaseVigenteNoReenvia(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEnviando), mock.New()
+	st.lease = t0.Add(10 * time.Second)
+	pv := &spy{Mock: m}
+	p, _ := newProcessor(st, pv)
+	env := Envelope{ComprobanteID: "c1", Op: "send", Attempt: 2}
+	n, err := p.Handle(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 0 || pv.finds != 0 || len(st.intentos) != 0 || st.c.Estado != domain.EstadoEnviando {
+		t.Fatalf("sends=%d finds=%d intentos=%v estado=%s", len(m.Sends), pv.finds, st.intentos, st.c.Estado)
+	}
+	if n.Topic != "cpe.retry.1m" || n.Env.Attempt != 2 || !n.Env.NotBefore.Equal(t0.Add(defaultLease)) {
+		t.Fatalf("next = %+v, se esperaba diferido un lease sin consumir intento", n)
+	}
+}
+
+func TestProcessorLeaseVencidoReclama(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEnviando), mock.New()
+	st.lease = t0.Add(-time.Second)
+	pv := &spy{Mock: m}
+	p, _ := newProcessor(st, pv)
+	n, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "send", Attempt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.finds != 1 || len(m.Sends) != 1 || st.c.Estado != domain.EstadoPendiente || n.Env.Op != "poll" || !st.lease.IsZero() {
+		t.Fatalf("finds=%d sends=%d estado=%s lease=%v next=%+v", pv.finds, len(m.Sends), st.c.Estado, st.lease, n)
+	}
 }
 
 func TestProcessorConDocumentIDNoReenvia(t *testing.T) {

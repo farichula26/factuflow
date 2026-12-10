@@ -18,7 +18,11 @@ type Store interface {
 	Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error)
 	DocumentBody(ctx context.Context, id string) (string, []byte, error)
 	Transicionar(ctx context.Context, id string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error
+	Reclamar(ctx context.Context, id string, lease time.Duration) (bool, error)
 }
+
+// defaultLease cubre Find+Send (20 s de timeout cada uno) y queda por debajo del menor delay de producción (1m).
+const defaultLease = 45 * time.Second
 
 var _ Store = (*repository.Repo)(nil)
 
@@ -35,6 +39,7 @@ type Processor struct {
 	Ladder   Ladder
 	Now      func() time.Time
 	Notify   func(Evento)
+	Lease    time.Duration // 0 → defaultLease
 }
 
 // Handle procesa un Envelope. Devuelve error solo ante fallos de BD (el consumidor no hace commit y reintenta);
@@ -70,12 +75,21 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 	if c.ProviderDocumentID != "" { // el proveedor ya tiene el documento: no se reenvía
 		return p.pendiente(ctx, c.ID, fileName, c.ProviderDocumentID, nivel, now, 0)
 	}
-	if c.Estado == domain.EstadoEncolado {
-		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "enviando"}
-		if ok, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEncolado}, domain.EstadoEnviando, repository.Cambios{}, in); !ok {
-			return Next{}, err
-		}
+	lease := p.Lease
+	if lease == 0 {
+		lease = defaultLease
 	}
+	ok, err := p.Store.Reclamar(ctx, c.ID, lease)
+	if err != nil {
+		return Next{}, err
+	}
+	if !ok {
+		// Otro handler tiene el envío en curso (o murió con el lease tomado): se difiere sin consumir intento.
+		// Si ese handler termina, este mensaje llegará como duplicado y será no-op; si murió, reclamará al vencer.
+		env.NotBefore = now.Add(lease)
+		return Next{Topic: p.Ladder.Topics[0], Env: env}, nil
+	}
+	p.notify(c.ID, fileName, domain.EstadoEnviando, "enviando", now)
 
 	// Siempre se busca antes de enviar: una reentrega tras caída, un reintento ambiguo o un reenvío desde DLQ
 	// pueden tener ya el documento en el proveedor. FindBySerieNumero ignora los EXCEPCION.
@@ -180,14 +194,18 @@ func (p *Processor) transicionar(ctx context.Context, id, fileName string, desde
 		}
 		return false, fmt.Errorf("transicionar %s a %s: %w", id, a, err)
 	}
-	if p.Notify != nil {
-		detalle := in.Resultado
-		if in.Error != "" {
-			detalle += ": " + in.Error
-		}
-		p.Notify(Evento{ComprobanteID: id, FileName: fileName, Estado: a, Detalle: detalle, At: in.CreatedAt})
+	detalle := in.Resultado
+	if in.Error != "" {
+		detalle += ": " + in.Error
 	}
+	p.notify(id, fileName, a, detalle, in.CreatedAt)
 	return true, nil
+}
+
+func (p *Processor) notify(id, fileName string, e domain.Estado, detalle string, at time.Time) {
+	if p.Notify != nil {
+		p.Notify(Evento{ComprobanteID: id, FileName: fileName, Estado: e, Detalle: detalle, At: at})
+	}
 }
 
 func (p *Processor) now() time.Time {

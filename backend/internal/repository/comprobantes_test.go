@@ -221,7 +221,10 @@ func TestEditarYReencolar(t *testing.T) {
 	}
 	docs := func(id string) Cambios {
 		x, c := "http://x/xml", "http://x/cdr"
-		return Cambios{ProviderDocumentID: &id, XMLURL: &x, CDRURL: &c}
+		return Cambios{ProviderDocumentID: &id, XMLURL: &x, CDRURL: &c, Notas: []byte(`["nota vieja"]`), Faults: []byte(`["fault viejo"]`)}
+	}
+	sinNotasNiFaults := func() bool {
+		return count(t, pool, `SELECT count(*) FROM comprobantes WHERE id=$1 AND notas IS NULL AND faults IS NULL`, out.ID) == 1
 	}
 	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, docs("doc-err"), Intento{Op: "envio", Nivel: "1m", Error: "x"}); err != nil {
 		t.Fatal(err)
@@ -240,6 +243,9 @@ func TestEditarYReencolar(t *testing.T) {
 	}
 	if g.Correlativo != 1 || g.Version != 2 || g.Estado != domain.EstadoEncolado || g.ProviderDocumentID != "" || g.XMLURL != "" || g.CDRURL != "" {
 		t.Fatalf("g = %+v", g)
+	}
+	if !sinNotasNiFaults() {
+		t.Fatal("editar desde ERROR conserva notas/faults")
 	}
 	if rf := g.Referencia; rf == nil || rf.Tipo != domain.TipoBoleta || rf.Serie != "B001" || rf.Correlativo != 9 || rf.MotivoCodigo != "02" || rf.MotivoDesc != "nuevo" {
 		t.Fatalf("referencia = %+v", g.Referencia)
@@ -269,6 +275,9 @@ func TestEditarYReencolar(t *testing.T) {
 	if g, _, _ := r.Obtener(ctx, out.ID); g.ProviderDocumentID != "" || g.XMLURL != "" || g.CDRURL != "" {
 		t.Fatalf("reencolar desde EXCEPCION conserva documento: %+v", g)
 	}
+	if !sinNotasNiFaults() {
+		t.Fatal("reencolar desde EXCEPCION conserva notas/faults")
+	}
 	// Reencolar desde DLQ: conserva el documento para seguir haciendo poll
 	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoDLQ, docs("doc-dlq"), Intento{Op: "dlq"}); err != nil {
 		t.Fatal(err)
@@ -278,6 +287,9 @@ func TestEditarYReencolar(t *testing.T) {
 	}
 	if g, _, _ := r.Obtener(ctx, out.ID); g.ProviderDocumentID != "doc-dlq" || g.XMLURL != "http://x/xml" || g.CDRURL != "http://x/cdr" {
 		t.Fatalf("reencolar desde DLQ perdió el documento: %+v", g)
+	}
+	if sinNotasNiFaults() {
+		t.Fatal("reencolar desde DLQ perdió notas/faults")
 	}
 	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE op='reenvio'`); n != 2 {
 		t.Fatalf("reenvio = %d", n)
@@ -322,5 +334,54 @@ func TestPendientesOutboxSkipLocked(t *testing.T) {
 	defer tx3.Rollback(ctx) //nolint:errcheck
 	if len(m3) != 2 {
 		t.Fatalf("pendientes = %d", len(m3))
+	}
+}
+
+func TestReclamar(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	out, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	oks := make([]bool, 2)
+	for i := range oks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := r.Reclamar(ctx, out.ID, 30*time.Second)
+			if err != nil {
+				t.Error(err)
+			}
+			oks[i] = ok
+		}()
+	}
+	wg.Wait()
+	if oks[0] == oks[1] {
+		t.Fatalf("reclamos concurrentes = %v, se esperaba exactamente uno", oks)
+	}
+	if g, _, _ := r.Obtener(ctx, out.ID); g.Estado != domain.EstadoEnviando {
+		t.Fatalf("estado = %s", g.Estado)
+	}
+	if ok, err := r.Reclamar(ctx, out.ID, 30*time.Second); ok || err != nil {
+		t.Fatalf("reclamar con lease vigente: ok=%v err=%v", ok, err)
+	}
+	// un intento fallido que se queda en ENVIANDO libera el lease para el siguiente nivel
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEnviando}, domain.EstadoEnviando, Cambios{}, Intento{Op: "send", Resultado: "transitorio"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Reclamar(ctx, out.ID, -time.Second); !ok || err != nil { // lease ya vencido al tomarlo
+		t.Fatalf("reclamar tras liberar: ok=%v err=%v", ok, err)
+	}
+	if ok, err := r.Reclamar(ctx, out.ID, 30*time.Second); !ok || err != nil {
+		t.Fatalf("reclamar con lease vencido: ok=%v err=%v", ok, err)
+	}
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEnviando}, domain.EstadoPendiente, Cambios{}, Intento{Op: "send", Resultado: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Reclamar(ctx, out.ID, 30*time.Second); ok || err != nil {
+		t.Fatalf("reclamar en PENDIENTE: ok=%v err=%v", ok, err)
 	}
 }
