@@ -47,7 +47,7 @@ func muestra() (domain.Comprobante, domain.Totales) {
 func crear(r *Repo, c domain.Comprobante, t domain.Totales) (domain.Comprobante, error) {
 	return r.CrearComprobante(context.Background(), c, t, ruc,
 		func(c domain.Comprobante) ([]byte, error) { return []byte(fmt.Sprintf(`{"n":%d}`, c.Correlativo)), nil },
-		"cpe.emit", func(id, fn string) []byte { return []byte(fmt.Sprintf(`{"id":%q,"fileName":%q}`, id, fn)) })
+		"cpe.emit", func(id, _ string) []byte { return []byte(fmt.Sprintf(`{"comprobante_id":%q,"op":"send","attempt":0}`, id)) })
 }
 
 func count(t *testing.T, pool *pgxpool.Pool, q string, args ...any) int {

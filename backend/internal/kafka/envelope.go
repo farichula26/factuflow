@@ -2,6 +2,7 @@
 package kafka
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -71,4 +72,11 @@ func (l Ladder) nivel(env Envelope) string {
 		return fmt.Sprintf("%dm", d/time.Minute)
 	}
 	return d.String()
+}
+
+// PayloadEnvio es el mensaje de outbox para (re)encolar un envío: Envelope{op "send", attempt 0}.
+// Su firma calza con el callback outboxPayload de repository.CrearComprobante.
+func PayloadEnvio(id, _ string) []byte {
+	b, _ := json.Marshal(Envelope{ComprobanteID: id, Op: "send"}) // Envelope siempre serializa
+	return b
 }
