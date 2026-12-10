@@ -81,7 +81,7 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 		return Next{}, fmt.Errorf("documentBody %s: %w", c.ID, err)
 	}
 	if c.ProviderDocumentID != "" { // el proveedor ya tiene el documento: no se reenvía
-		return p.pendiente(ctx, c.ID, fileName, c.ProviderDocumentID, nivel, now, 0)
+		return p.pendiente(ctx, c.ID, fileName, c.ProviderDocumentID, nivel, now, 0, "ok")
 	}
 	lease := p.Lease
 	if lease == 0 {
@@ -98,31 +98,35 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 		return Next{Topic: p.Ladder.Topics[0], Env: env}, nil
 	}
 	p.notify(c.ID, fileName, domain.EstadoEnviando, "enviando", now)
+	// Las llamadas al proveedor terminan antes de que venza el lease: si no, otro handler podría reclamar y enviar
+	// en paralelo. Un Send cortado por este timeout es ambiguo y el reintento busca antes de reenviar. La BD usa ctx.
+	pctx, cancel := context.WithTimeout(ctx, lease*9/10)
+	defer cancel()
 
 	// Siempre se busca antes de enviar: una reentrega tras caída, un reintento ambiguo o un reenvío desde DLQ
 	// pueden tener ya el documento en el proveedor. FindBySerieNumero ignora los EXCEPCION.
 	start := time.Now()
-	d, err := p.Provider.FindBySerieNumero(ctx, string(c.Tipo), c.Serie, c.Correlativo)
+	d, err := p.Provider.FindBySerieNumero(pctx, string(c.Tipo), c.Serie, c.Correlativo)
 	if err != nil { // sin poder verificar no se envía
 		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "transitorio", Error: "verificar existencia: " + err.Error(), HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
 		return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
 	}
 	if d != nil {
-		return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start))
+		return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start), "adoptado")
 	}
 
-	docID, err := p.Provider.Send(ctx, fileName, body, c.Cliente.Email)
+	docID, err := p.Provider.Send(pctx, fileName, body, c.Cliente.Email)
 	in := repository.Intento{Op: "send", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
 	if err == nil {
-		return p.pendiente(ctx, c.ID, fileName, docID, nivel, now, in.DuracionMs)
+		return p.pendiente(ctx, c.ID, fileName, docID, nivel, now, in.DuracionMs, "ok")
 	}
 	in.Error = err.Error()
 	var rej *provider.RejectedError
 	if errors.As(err, &rej) && codigoRechazo(rej.Detail) == "1033" {
 		// 1033 "Numeración repetida": el fileName ya existe en APISUNAT (un Send previo que getAll aún no listaba).
 		// No es un rechazo del CPE: se adopta el existente; si aún no aparece, se reintenta por la escalera.
-		if d, ferr := p.Provider.FindBySerieNumero(ctx, string(c.Tipo), c.Serie, c.Correlativo); ferr == nil && d != nil {
-			return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start))
+		if d, ferr := p.Provider.FindBySerieNumero(pctx, string(c.Tipo), c.Serie, c.Correlativo); ferr == nil && d != nil {
+			return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start), "adoptado")
 		}
 		env.Ambiguo, in.Resultado = true, "ambiguo"
 		return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
@@ -144,8 +148,9 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 }
 
 // pendiente guarda el documentID, pasa a PENDIENTE y programa el primer poll en el primer nivel.
-func (p *Processor) pendiente(ctx context.Context, id, fileName, docID, nivel string, now time.Time, ms int) (Next, error) {
-	in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "ok", DuracionMs: ms}
+// resultado: "ok" si lo creó este Send, "adoptado" si el documento ya existía en el proveedor.
+func (p *Processor) pendiente(ctx context.Context, id, fileName, docID, nivel string, now time.Time, ms int, resultado string) (Next, error) {
+	in := repository.Intento{Op: "send", Nivel: nivel, Resultado: resultado, DuracionMs: ms}
 	set := repository.Cambios{ProviderDocumentID: &docID, PrimerPollAt: &now}
 	desde := []domain.Estado{domain.EstadoEncolado, domain.EstadoEnviando}
 	if ok, err := p.transicionar(ctx, id, fileName, desde, domain.EstadoPendiente, set, in); !ok {

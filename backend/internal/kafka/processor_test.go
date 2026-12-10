@@ -237,6 +237,9 @@ func TestProcessorSendAmbiguoAdoptaDocumentoExistente(t *testing.T) {
 	if st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "mock-1" || n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" {
 		t.Fatalf("estado=%s docID=%q next=%+v", st.c.Estado, st.c.ProviderDocumentID, n)
 	}
+	if last := st.intentos[len(st.intentos)-1]; last.Resultado != "adoptado" {
+		t.Errorf("intento = %+v, se esperaba adoptado", last)
+	}
 }
 
 // Caída entre Send OK y el commit: el mensaje se reentrega con Attempt 0 y el CPE sigue ENVIANDO.
@@ -276,6 +279,9 @@ func TestProcessorReenvioDesdeDLQNoDuplica(t *testing.T) {
 	}
 	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "mock-1" || n.Topic != "cpe.retry.1m" {
 		t.Fatalf("sends=%d estado=%s docID=%q next=%+v", len(m.Sends), st.c.Estado, st.c.ProviderDocumentID, n)
+	}
+	if st.intentos[0].Resultado != "adoptado" {
+		t.Errorf("intento = %+v, se esperaba adoptado", st.intentos[0])
 	}
 }
 
@@ -465,6 +471,9 @@ func TestProcessorRechazo1033Adopta(t *testing.T) {
 			if len(m.Sends) != 1 || pv.finds != 2 {
 				t.Fatalf("sends=%d finds=%d", len(m.Sends), pv.finds)
 			}
+			if last := st.intentos[len(st.intentos)-1]; last.Resultado != "adoptado" || last.HTTPStatus != 0 {
+				t.Errorf("intento = %+v, se esperaba adoptado", last)
+			}
 		})
 	}
 	t.Run("no encontrado tras 1033: transitorio", func(t *testing.T) {
@@ -513,5 +522,66 @@ func TestProcessorSendSobrePendienteReprogramaPoll(t *testing.T) {
 	if n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" || n.Env.Attempt != 0 || n.Env.ComprobanteID != "c1" ||
 		!n.Env.NotBefore.Equal(t0.Add(time.Minute)) || n.Env.FirstPollAt == nil || !n.Env.FirstPollAt.Equal(t0) {
 		t.Fatalf("next = %+v", n)
+	}
+}
+
+// lento bloquea FindBySerieNumero o Send hasta que vence el ctx (o 1 s, para que el test no cuelgue sin el arreglo).
+type lento struct {
+	*mock.Mock
+	enFind bool
+}
+
+func bloquear(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+		return fmt.Errorf("lento: sin deadline")
+	}
+}
+
+func (l *lento) FindBySerieNumero(ctx context.Context, tipo, serie string, n int) (*provider.Documento, error) {
+	if l.enFind {
+		return nil, bloquear(ctx)
+	}
+	return l.Mock.FindBySerieNumero(ctx, tipo, serie, n)
+}
+
+func (l *lento) Send(ctx context.Context, fileName string, body []byte, email string) (string, error) {
+	if !l.enFind {
+		return "", bloquear(ctx)
+	}
+	return l.Mock.Send(ctx, fileName, body, email)
+}
+
+// Las llamadas al proveedor quedan acotadas al lease: si vence, otro handler podría reclamar y enviar en paralelo.
+func TestProcessorProveedorLentoAcotadoAlLease(t *testing.T) {
+	const lease = 100 * time.Millisecond
+	for _, tc := range []struct {
+		name      string
+		enFind    bool
+		resultado string
+		ambiguo   bool
+	}{
+		{"send lento: ambiguo", false, "ambiguo", true},
+		{"find lento: transitorio sin enviar", true, "transitorio", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+			p, _ := newProcessor(st, &lento{Mock: m, enFind: tc.enFind})
+			p.Lease = lease
+			start := time.Now()
+			n, err := p.Handle(context.Background(), sendEnv())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d >= lease {
+				t.Fatalf("Handle tardó %v, más que el lease %v", d, lease)
+			}
+			last := st.intentos[len(st.intentos)-1]
+			if st.c.Estado != domain.EstadoEnviando || n.Topic != "cpe.retry.1m" || n.Env.Ambiguo != tc.ambiguo || last.Resultado != tc.resultado || len(m.Sends) != 0 {
+				t.Fatalf("estado=%s next=%+v intento=%+v sends=%d", st.c.Estado, n, last, len(m.Sends))
+			}
+		})
 	}
 }
