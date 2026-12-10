@@ -99,9 +99,30 @@ func (c Comprobante) Validar(tasaIGV decimal.Decimal) (Totales, error) {
 		c.Referencia.Tipo == TipoFactura && c.Cliente.TipoDoc != "6" {
 		return Totales{}, errVal("la nota sobre factura requiere cliente con RUC")
 	}
+	for i, it := range c.Items {
+		bruto := it.Cantidad.Mul(it.ValorUnitario)
+		switch {
+		case it.ValorUnitario.IsNegative():
+			return Totales{}, errVal("ítem %d: valor unitario negativo", i+1)
+		case it.Descuento.IsNegative():
+			return Totales{}, errVal("ítem %d: descuento negativo", i+1)
+		case it.Descuento.GreaterThan(bruto):
+			return Totales{}, errVal("ítem %d: descuento excede el valor del ítem", i+1)
+		case !bruto.Sub(it.Descuento).Round(2).IsPositive():
+			return Totales{}, errVal("ítem %d: valor de venta debe ser mayor a 0", i+1)
+		}
+	}
+	for _, q := range c.Cuotas {
+		if !q.Monto.IsPositive() {
+			return Totales{}, errVal("cuota %d: monto debe ser mayor a 0", q.Numero)
+		}
+	}
 	t, err := Calcular(c, tasaIGV)
 	if err != nil {
 		return t, err
+	}
+	if !t.Total.IsPositive() {
+		return t, errVal("el total debe ser mayor a 0")
 	}
 	if c.Tipo == TipoBoleta && c.Cliente.TipoDoc == "0" {
 		tc := decimal.NewFromInt(1)

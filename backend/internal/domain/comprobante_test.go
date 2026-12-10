@@ -42,6 +42,15 @@ func TestValidarEstructura(t *testing.T) {
 		{"boleta valida", func(c *Comprobante) { c.Tipo = TipoBoleta; c.Serie = "B001"; c.Cliente = Cliente{TipoDoc: "0"} }, false},
 		{"NC sin referencia", func(c *Comprobante) { c.Tipo = TipoNotaCredito }, true},
 		{"NC valida", ncF, false},
+		{"retencion con detraccion", func(c *Comprobante) {
+			c.Retencion, c.Detraccion = &Retencion{Porcentaje: decimal.NewFromInt(3)}, &Detraccion{Codigo: "037"}
+		}, true},
+		{"retencion con percepcion", func(c *Comprobante) {
+			c.Retencion, c.Percepcion = &Retencion{Porcentaje: decimal.NewFromInt(3)}, &Percepcion{Codigo: "51"}
+		}, true},
+		{"percepcion en USD", func(c *Comprobante) {
+			c.Moneda, c.TipoCambio, c.Percepcion = "USD", decimal.NewFromInt(4), &Percepcion{Codigo: "51"}
+		}, true},
 		{"NC motivo 99", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "99" }, true},
 		{"NC sobre F con serie B", func(c *Comprobante) { ncF(c); c.Serie = "B001" }, true},
 		{"ND motivo de NC", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "05" }, true},

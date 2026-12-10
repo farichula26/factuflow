@@ -119,6 +119,23 @@ func TestValidar(t *testing.T) {
 			c.Items = []Item{it("1", "100", AfectacionExonerado)}
 			c.DescuentoGlobal = d("10")
 		}, "x", ""},
+		{"valor_unitario_negativo", func(c *Comprobante) { c.Items = []Item{it("1", "-5", g)} }, "x", "valor unitario"},
+		{"descuento_negativo", func(c *Comprobante) {
+			i := it("1", "100", g)
+			i.Descuento = d("-5")
+			c.Items = []Item{i}
+		}, "x", "descuento negativo"},
+		{"descuento_excede_item", func(c *Comprobante) {
+			i := it("1", "100", g)
+			i.Descuento = d("101")
+			c.Items = []Item{i}
+		}, "x", "excede"},
+		{"valor_venta_cero", func(c *Comprobante) {
+			i := it("1", "100", g)
+			i.Descuento = d("100")
+			c.Items = []Item{i}
+		}, "x", "valor de venta"},
+		{"cuota_monto_negativo", func(c *Comprobante) { cred(c, cuotas("1100", "-62", 30, 60)) }, "x", "monto"},
 		{"nota_factura_sin_ruc", func(c *Comprobante) {
 			c.Tipo, c.Cliente = TipoNotaCredito, Cliente{TipoDoc: "1", NumDoc: "12345678"}
 			c.Referencia = &Referencia{Tipo: TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01"}

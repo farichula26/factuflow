@@ -157,6 +157,13 @@ func (c Comprobante) ValidarEstructura() error {
 	if c.Detraccion != nil && c.Percepcion != nil {
 		return errVal("detracción y percepción no pueden coexistir")
 	}
+	if c.Retencion != nil && (c.Detraccion != nil || c.Percepcion != nil) {
+		return errVal("retención no puede coexistir con detracción ni percepción")
+	}
+	// shortcut: percepción solo en PEN, soportar USD convirtiendo con TipoCambio cuando un cliente lo requiera
+	if c.Percepcion != nil && c.Moneda != "PEN" {
+		return errVal("la percepción solo se soporta en PEN")
+	}
 	if c.Detraccion != nil && c.Tipo == TipoBoleta {
 		return errVal("la boleta no admite detracción")
 	}
