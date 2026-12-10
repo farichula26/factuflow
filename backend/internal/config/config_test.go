@@ -59,6 +59,17 @@ func TestLoad(t *testing.T) {
 		{name: "falta EMISOR_UBIGEO", mut: func(e map[string]string) { delete(e, "EMISOR_UBIGEO") }, wantErr: "EMISOR_UBIGEO"},
 		{name: "SESSION_SECRET corto", mut: func(e map[string]string) { e["SESSION_SECRET"] = "corto" }, wantErr: "SESSION_SECRET"},
 		{name: "SUNAT_CLIENT_ID vacío es válido", mut: func(e map[string]string) { e["SUNAT_CLIENT_ID"] = "" }},
+		{name: "EMISOR_RAZON_SOCIAL espacios", mut: func(e map[string]string) { e["EMISOR_RAZON_SOCIAL"] = "   " }, wantErr: "EMISOR_RAZON_SOCIAL"},
+		{name: "EMISOR_UBIGEO inválido", mut: func(e map[string]string) { e["EMISOR_UBIGEO"] = "1501" }, wantErr: "EMISOR_UBIGEO"},
+		{name: "KAFKA_BROKERS solo comas", mut: func(e map[string]string) { e["KAFKA_BROKERS"] = " , " }, wantErr: "KAFKA_BROKERS"},
+		{name: "IGV_TASA negativa", mut: func(e map[string]string) { e["IGV_TASA"] = "-0.18" }, wantErr: "IGV_TASA"},
+		{name: "RETRY_DELAYS cero", mut: func(e map[string]string) { e["RETRY_DELAYS"] = "0s,5m,30m" }, wantErr: "RETRY_DELAYS"},
+		{name: "SUNAT_API_RUC alias válido", mut: func(e map[string]string) { e["SUNAT_API_RUC"] = "20100066603" }, check: func(t *testing.T, c Config) {
+			if c.SunatRUC != "20100066603" {
+				t.Errorf("SunatRUC = %q", c.SunatRUC)
+			}
+		}},
+		{name: "SUNAT_RUC inválido", mut: func(e map[string]string) { e["SUNAT_RUC"] = "123" }, wantErr: "SUNAT_RUC"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,7 +80,7 @@ func TestLoad(t *testing.T) {
 			if tt.mut != nil {
 				tt.mut(env)
 			}
-			for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET", "RETRY_DELAYS", "IGV_TASA", "SUNAT_CLIENT_ID"} {
+			for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET", "RETRY_DELAYS", "IGV_TASA", "SUNAT_CLIENT_ID", "SUNAT_RUC", "SUNAT_API_RUC"} {
 				t.Setenv(k, env[k]) // ausente => ""
 			}
 			c, err := Load()

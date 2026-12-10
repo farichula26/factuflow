@@ -133,7 +133,15 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) me(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"usuario": s.Cfg.AdminUser, "ambiente": s.Cfg.APISUNATEnv})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"usuario":            s.Cfg.AdminUser,
+		"ambiente":           s.Cfg.APISUNATEnv,
+		"emisor_ruc":         s.Cfg.EmisorRUC,
+		"emisor_razon_social": s.Cfg.EmisorRazonSocial,
+		"igv_tasa":            s.Cfg.IGVTasa.String(),
+		"validador_simulado":  s.Validator == nil || s.Validator.Simulado(),
+		"copiloto_activo":     s.Agent != nil,
+	})
 }
 
 // throttle admite 5 intentos de login por IP en 15 min; al 5.º bloquea la IP 15 min. Un login exitoso

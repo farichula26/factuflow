@@ -167,16 +167,8 @@ func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, doma
 	if refTipo != nil {
 		c.Referencia = &domain.Referencia{Tipo: domain.TipoComprobante(*refTipo), Serie: *refSerie, Correlativo: *refCorr, MotivoCodigo: *motCod, MotivoDesc: *motDesc}
 	}
-	for _, x := range []struct {
-		raw []byte
-		dst *[]string
-	}{{faults, &c.Faults}, {notas, &c.Notas}} {
-		if x.raw != nil {
-			if err := json.Unmarshal(x.raw, x.dst); err != nil {
-				return c, t, fmt.Errorf("leer faults/notas: %w", err)
-			}
-		}
-	}
+	c.Faults = decodeStringList(faults)
+	c.Notas = decodeStringList(notas)
 	if det != nil {
 		var d detJSON
 		if err := json.Unmarshal(det, &d); err != nil {
@@ -289,7 +281,7 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	}
 	args = append(args, f.Limit, f.Offset)
 	rows, err := r.Pool.Query(ctx, fmt.Sprintf(`SELECT id::text, tipo, serie, correlativo, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc,
-		cliente_nombre, estado, version, total FROM comprobantes%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
+		cliente_nombre, estado, version, COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), total FROM comprobantes%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listar comprobantes: %w", err)
 	}
@@ -298,7 +290,7 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	for rows.Next() {
 		var c Resumen
 		var tipo, estado string
-		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version, &c.Total); err != nil {
+		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version, &c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Total); err != nil {
 			return nil, 0, fmt.Errorf("leer comprobante: %w", err)
 		}
 		c.Tipo, c.Estado = domain.TipoComprobante(tipo), domain.Estado(estado)

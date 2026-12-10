@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -106,4 +108,44 @@ func (r *Repo) Intentos(ctx context.Context, id string) ([]Intento, error) {
 		out = append(out, i)
 	}
 	return out, rows.Err()
+}
+
+// decodeStringList decodifica JSON de faults/notas/observaciones de forma tolerante para evitar
+// reintentos infinitos si el proveedor devuelve objetos o escalares en lugar de []string.
+func decodeStringList(raw []byte) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var ss []string
+	if err := json.Unmarshal(trimmed, &ss); err == nil {
+		return ss
+	}
+	var anyList []any
+	if err := json.Unmarshal(trimmed, &anyList); err == nil {
+		out := make([]string, 0, len(anyList))
+		for _, item := range anyList {
+			switch v := item.(type) {
+			case string:
+				out = append(out, v)
+			case map[string]any:
+				if code, ok := v["code"]; ok {
+					if msg, ok := v["message"]; ok {
+						out = append(out, fmt.Sprintf("%v: %v", code, msg))
+						continue
+					}
+				}
+				b, err := json.Marshal(v)
+				if err == nil {
+					out = append(out, string(b))
+				} else {
+					out = append(out, fmt.Sprint(v))
+				}
+			default:
+				out = append(out, fmt.Sprint(v))
+			}
+		}
+		return out
+	}
+	return []string{string(trimmed)}
 }

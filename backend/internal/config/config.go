@@ -30,7 +30,10 @@ type Config struct {
 	SunatClientID, SunatClientSecret, SunatRUC string
 }
 
-var rucRe = regexp.MustCompile(`^\d{11}$`)
+var (
+	rucRe    = regexp.MustCompile(`^\d{11}$`)
+	ubigeoRe = regexp.MustCompile(`^\d{6}$`)
+)
 
 func getenv(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -41,28 +44,28 @@ func getenv(k, def string) string {
 
 func Load() (Config, error) {
 	c := Config{
-		DatabaseURL:          os.Getenv("DATABASE_URL"),
+		DatabaseURL:          strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		HTTPAddr:             getenv("HTTP_ADDR", ":8080"),
-		EmisorRUC:            os.Getenv("EMISOR_RUC"),
-		EmisorRazonSocial:    os.Getenv("EMISOR_RAZON_SOCIAL"),
-		EmisorDireccion:      os.Getenv("EMISOR_DIRECCION"),
-		EmisorUbigeo:         os.Getenv("EMISOR_UBIGEO"),
+		EmisorRUC:            strings.TrimSpace(os.Getenv("EMISOR_RUC")),
+		EmisorRazonSocial:    strings.TrimSpace(os.Getenv("EMISOR_RAZON_SOCIAL")),
+		EmisorDireccion:      strings.TrimSpace(os.Getenv("EMISOR_DIRECCION")),
+		EmisorUbigeo:         strings.TrimSpace(os.Getenv("EMISOR_UBIGEO")),
 		APISUNATBaseURL:      getenv("APISUNAT_BASE_URL", "https://back.apisunat.com"),
-		APISUNATPersonaID:    os.Getenv("APISUNAT_PERSONA_ID"),
-		APISUNATPersonaToken: os.Getenv("APISUNAT_PERSONA_TOKEN"),
+		APISUNATPersonaID:    strings.TrimSpace(os.Getenv("APISUNAT_PERSONA_ID")),
+		APISUNATPersonaToken: strings.TrimSpace(os.Getenv("APISUNAT_PERSONA_TOKEN")),
 		APISUNATEnv:          getenv("APISUNAT_ENV", "DESARROLLO"),
-		AdminUser:            os.Getenv("ADMIN_USER"),
+		AdminUser:            strings.TrimSpace(os.Getenv("ADMIN_USER")),
 		AdminPasswordHash:    os.Getenv("ADMIN_PASSWORD_HASH"),
 		SessionSecret:        os.Getenv("SESSION_SECRET"),
-		GeminiAPIKey:         os.Getenv("GEMINI_API_KEY"),
+		GeminiAPIKey:         strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
 		GeminiModel:          getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-		SunatClientID:        os.Getenv("SUNAT_CLIENT_ID"),
-		SunatClientSecret:    os.Getenv("SUNAT_CLIENT_SECRET"),
-		SunatRUC:             os.Getenv("SUNAT_RUC"),
+		SunatClientID:        strings.TrimSpace(os.Getenv("SUNAT_CLIENT_ID")),
+		SunatClientSecret:    strings.TrimSpace(os.Getenv("SUNAT_CLIENT_SECRET")),
+		SunatRUC:             strings.TrimSpace(getenv("SUNAT_RUC", os.Getenv("SUNAT_API_RUC"))),
 	}
 
 	for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET"} {
-		if os.Getenv(k) == "" {
+		if strings.TrimSpace(os.Getenv(k)) == "" {
 			return Config{}, fmt.Errorf("falta variable requerida %s", k)
 		}
 	}
@@ -71,8 +74,17 @@ func Load() (Config, error) {
 			c.KafkaBrokers = append(c.KafkaBrokers, b)
 		}
 	}
+	if len(c.KafkaBrokers) == 0 {
+		return Config{}, fmt.Errorf("KAFKA_BROKERS debe contener al menos un broker")
+	}
 	if !rucRe.MatchString(c.EmisorRUC) {
 		return Config{}, fmt.Errorf("EMISOR_RUC debe tener 11 dígitos")
+	}
+	if !ubigeoRe.MatchString(c.EmisorUbigeo) {
+		return Config{}, fmt.Errorf("EMISOR_UBIGEO debe tener 6 dígitos")
+	}
+	if c.SunatRUC != "" && !rucRe.MatchString(c.SunatRUC) {
+		return Config{}, fmt.Errorf("SUNAT_RUC debe tener 11 dígitos")
 	}
 	if len(c.SessionSecret) < 32 {
 		return Config{}, fmt.Errorf("SESSION_SECRET debe tener al menos 32 bytes")
@@ -81,6 +93,9 @@ func Load() (Config, error) {
 	igv, err := decimal.NewFromString(getenv("IGV_TASA", "0.18"))
 	if err != nil {
 		return Config{}, fmt.Errorf("IGV_TASA inválida: %w", err)
+	}
+	if igv.IsNegative() {
+		return Config{}, fmt.Errorf("IGV_TASA no puede ser negativa")
 	}
 	c.IGVTasa = igv
 
@@ -92,6 +107,9 @@ func Load() (Config, error) {
 		d, err := time.ParseDuration(strings.TrimSpace(p))
 		if err != nil {
 			return Config{}, fmt.Errorf("RETRY_DELAYS inválido: %w", err)
+		}
+		if d <= 0 {
+			return Config{}, fmt.Errorf("RETRY_DELAYS debe ser mayor a 0")
 		}
 		c.RetryDelays = append(c.RetryDelays, d)
 	}

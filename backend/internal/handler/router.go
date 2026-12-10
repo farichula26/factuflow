@@ -15,10 +15,12 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/twmb/franz-go/pkg/kadm"
 
+	"github.com/farid/factuflow/internal/agent"
 	"github.com/farid/factuflow/internal/config"
 	"github.com/farid/factuflow/internal/domain"
 	"github.com/farid/factuflow/internal/provider"
 	"github.com/farid/factuflow/internal/repository"
+	"github.com/farid/factuflow/internal/sunatvalidator"
 )
 
 var lima = mustLoc("America/Lima")
@@ -32,18 +34,31 @@ func mustLoc(name string) *time.Location {
 }
 
 type Server struct {
-	Cfg      config.Config
-	Repo     *repository.Repo
-	Provider provider.InvoicingProvider
-	Hub      *Hub
-	Kadm     *kadm.Client // nil → /api/resiliencia responde colas vacías y kafka_ok=false
-	HTTP     *http.Client // descarga de XML/CDR desde el almacenamiento de APISUNAT
+	Cfg       config.Config
+	Repo      *repository.Repo
+	Provider  provider.InvoicingProvider
+	Hub       *Hub
+	Kadm      *kadm.Client // nil → /api/resiliencia responde colas vacías y kafka_ok=false
+	HTTP      *http.Client // descarga de XML/CDR desde el almacenamiento de APISUNAT
+	Validator *sunatvalidator.Client
+	Agent     *agent.Copilot
 
 	throttle throttle
 }
 
 func New(cfg config.Config, repo *repository.Repo, p provider.InvoicingProvider, hub *Hub, adm *kadm.Client) *Server {
-	s := &Server{Cfg: cfg, Repo: repo, Provider: p, Hub: hub, Kadm: adm}
+	sunatRUC := cfg.SunatRUC
+	if sunatRUC == "" {
+		sunatRUC = cfg.EmisorRUC
+	}
+	s := &Server{
+		Cfg: cfg, Repo: repo, Provider: p, Hub: hub, Kadm: adm,
+		Validator: sunatvalidator.New(sunatvalidator.Config{
+			ClientID:     cfg.SunatClientID,
+			ClientSecret: cfg.SunatClientSecret,
+			RUC:          sunatRUC,
+		}, nil),
+	}
 	s.HTTP = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(r *http.Request, _ []*http.Request) error {
 		if !s.hostPermitido(r.URL) {
 			return errors.New("redirección a host no permitido")
@@ -86,6 +101,9 @@ func (s *Server) Routes() http.Handler {
 
 			r.Get("/kpis", s.kpis)
 			r.Get("/resiliencia", s.resiliencia)
+			r.Get("/validar", s.listarValidaciones)
+			r.Post("/validar", s.validarComprobante)
+			r.Post("/agent/chat", s.agentChat)
 		})
 	})
 	return r

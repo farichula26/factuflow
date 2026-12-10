@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kadm"
 
+	"github.com/farid/factuflow/internal/agent"
 	"github.com/farid/factuflow/internal/config"
 	"github.com/farid/factuflow/internal/handler"
 	"github.com/farid/factuflow/internal/kafka"
@@ -86,9 +87,19 @@ func run() error {
 		}()
 	}
 
+	h := handler.New(cfg, repo, prov, hub, adm)
+	if cfg.GeminiAPIKey != "" {
+		ag, err := agent.New(ctx, cfg, repo, h.Validator)
+		if err != nil {
+			slog.Warn("no se pudo inicializar el copiloto IA; /api/agent/chat quedará deshabilitado", "err", err)
+		} else {
+			h.Agent = ag
+		}
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           handler.New(cfg, repo, prov, hub, adm).Routes(),
+		Handler:           h.Routes(),
 		ReadHeaderTimeout: 10 * time.Second, // sin WriteTimeout: cortaría el stream SSE
 	}
 	srv.RegisterOnShutdown(hub.Close)

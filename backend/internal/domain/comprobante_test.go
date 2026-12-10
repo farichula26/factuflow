@@ -92,6 +92,12 @@ func TestValidarEstructura(t *testing.T) {
 			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
 			c.Detraccion.CuentaBN = " "
 		}, true, "Banco de la Nación"},
+		{"detraccion medio pago invalido", func(c *Comprobante) {
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000", MedioPago: "002"}
+		}, true, "medio de pago de detracción"},
+		{"detraccion medio pago valido", func(c *Comprobante) {
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000", MedioPago: "003"}
+		}, false, ""},
 		{"detraccion porcentaje cero", func(c *Comprobante) {
 			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
 			c.Detraccion.Porcentaje = decimal.Zero

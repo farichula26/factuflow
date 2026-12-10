@@ -52,3 +52,50 @@ var CodigosPercepcion = map[string]string{
 var PorcentajePercepcion = map[string]decimal.Decimal{
 	"51": decimal.NewFromInt(2), "52": decimal.NewFromInt(1), "53": decimal.RequireFromString("0.5"),
 }
+
+// Catálogo 59: medios de pago (detracción)
+var MediosPago = map[string]string{
+	"001": "Depósito en cuenta",
+	"003": "Transferencia de fondos",
+	"005": "Tarjeta de débito",
+	"006": "Tarjeta de crédito",
+	"008": "Efectivo",
+	"999": "Otros medios de pago",
+}
+
+// Catálogos del servicio web Consulta Integrada SUNAT (Manual v2.0)
+var CodigosCompValidacion = map[string]string{
+	"01": "Factura",
+	"03": "Boleta de venta",
+	"04": "Liquidación de compra",
+	"07": "Nota de crédito",
+	"08": "Nota de débito",
+	"R1": "Recibo por honorarios",
+	"R7": "Nota de crédito de recibos",
+}
+
+var EstadosComprobanteSUNAT = map[string]string{
+	"0": "NO EXISTE",
+	"1": "ACEPTADO",
+	"2": "ANULADO",
+	"3": "AUTORIZADO",
+	"4": "NO AUTORIZADO",
+}
+
+var EstadosRucSUNAT = map[string]string{
+	"00": "ACTIVO",
+	"01": "BAJA PROVISIONAL",
+	"02": "BAJA PROV. POR OFICIO",
+	"03": "SUSPENSION TEMPORAL",
+	"10": "BAJA DEFINITIVA",
+	"11": "BAJA DE OFICIO",
+	"22": "INHABILITADO-VENT.UNICA",
+}
+
+var CondicionesDomicilioSUNAT = map[string]string{
+	"00": "HABIDO",
+	"09": "PENDIENTE",
+	"11": "POR VERIFICAR",
+	"12": "NO HABIDO",
+	"20": "NO HALLADO",
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -465,5 +466,29 @@ func TestObtenerIDNoUUID(t *testing.T) {
 	r, _ := nuevoRepo(t)
 	if _, _, err := r.Obtener(context.Background(), "not-a-uuid"); !errors.Is(err, domain.ErrNoEncontrado) {
 		t.Fatalf("err = %v, want ErrNoEncontrado", err)
+	}
+}
+
+func TestObtenerFaultsNotasTolerante(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	out, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE comprobantes SET faults=$2::jsonb, notas=$3::jsonb WHERE id=$1`,
+		out.ID, `[{"code":"1033","message":"Duplicado"},123]`, `{"detalle":"texto"}`); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := r.Obtener(ctx, out.ID)
+	if err != nil {
+		t.Fatalf("Obtener falló con faults/notas heterogéneos: %v", err)
+	}
+	if len(got.Faults) != 2 || got.Faults[0] != "1033: Duplicado" || got.Faults[1] != "123" {
+		t.Fatalf("Faults = %#v", got.Faults)
+	}
+	if len(got.Notas) != 1 || !strings.Contains(got.Notas[0], "texto") {
+		t.Fatalf("Notas = %#v", got.Notas)
 	}
 }

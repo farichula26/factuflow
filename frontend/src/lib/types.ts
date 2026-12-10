@@ -1,0 +1,237 @@
+export type TipoComprobante = '01' | '03' | '07' | '08';
+export type AfectacionIGV = '10' | '20' | '30';
+export type FormaPago = 'Contado' | 'Credito';
+export type Moneda = 'PEN' | 'USD';
+
+export type EstadoCPE =
+	| 'ENCOLADO'
+	| 'ENVIANDO'
+	| 'PENDIENTE'
+	| 'ACEPTADO'
+	| 'RECHAZADO'
+	| 'EXCEPCION'
+	| 'ERROR'
+	| 'DLQ';
+
+export interface SessionUser {
+	usuario: string;
+	ambiente: string;
+	emisor_ruc: string;
+	emisor_razon_social: string;
+	igv_tasa: string;
+	validador_simulado: boolean;
+	copiloto_activo: boolean;
+}
+
+export interface ClienteDTO {
+	tipo_doc: string;
+	num_doc: string;
+	nombre: string;
+	email?: string;
+}
+
+export interface ItemDTO {
+	descripcion: string;
+	unidad: string;
+	cantidad: string;
+	valor_unitario: string;
+	descuento: string;
+	afectacion: AfectacionIGV;
+}
+
+export interface CuotaDTO {
+	numero: number;
+	monto: string;
+	vencimiento: string;
+}
+
+export interface DetraccionDTO {
+	codigo: string;
+	porcentaje: string;
+	cuenta_bn: string;
+	medio_pago: string;
+}
+
+export interface RetencionDTO {
+	porcentaje: string;
+}
+
+export interface PercepcionDTO {
+	codigo: string;
+	porcentaje: string;
+}
+
+export interface ReferenciaDTO {
+	tipo: '01' | '03';
+	serie: string;
+	correlativo: number;
+	motivo_codigo: string;
+	motivo_desc: string;
+}
+
+export interface CPERequest {
+	tipo: TipoComprobante;
+	serie: string;
+	fecha_emision?: string;
+	moneda: Moneda;
+	tipo_cambio?: string;
+	cliente: ClienteDTO;
+	items: ItemDTO[];
+	descuento_global: string;
+	forma_pago: FormaPago;
+	cuotas?: CuotaDTO[];
+	detraccion?: DetraccionDTO;
+	retencion?: RetencionDTO;
+	percepcion?: PercepcionDTO;
+	referencia?: ReferenciaDTO;
+}
+
+export interface LineaDTO {
+	valor_venta: string;
+	igv: string;
+	precio_unitario: string;
+	total: string;
+}
+
+export interface TotalesDTO {
+	gravada: string;
+	exonerada: string;
+	inafecta: string;
+	descuento_global: string;
+	igv: string;
+	total: string;
+	detraccion: string;
+	retencion: string;
+	percepcion: string;
+	total_con_percepcion: string;
+	neto_pendiente: string;
+	lineas?: LineaDTO[];
+}
+
+export interface IntentoDTO {
+	op: string;
+	nivel?: string;
+	resultado?: string;
+	http_status?: number;
+	error?: string;
+	duracion_ms?: number;
+	created_at: string;
+}
+
+export interface CPEResponse {
+	id: string;
+	file_name: string;
+	tipo: TipoComprobante;
+	serie: string;
+	correlativo: number;
+	fecha_emision: string;
+	moneda: Moneda;
+	tipo_cambio?: string;
+	cliente: ClienteDTO;
+	estado: EstadoCPE;
+	version: number;
+	items?: ItemDTO[];
+	descuento_global?: string;
+	total?: string;
+	forma_pago?: FormaPago;
+	cuotas?: CuotaDTO[];
+	detraccion?: DetraccionDTO;
+	retencion?: RetencionDTO;
+	percepcion?: PercepcionDTO;
+	referencia?: ReferenciaDTO;
+	tiene_pdf: boolean;
+	tiene_xml: boolean;
+	tiene_cdr: boolean;
+	totales?: TotalesDTO;
+	intentos?: IntentoDTO[];
+	faults?: string[];
+	notas?: string[];
+}
+
+export interface SerieDTO {
+	id: number;
+	tipo: TipoComprobante;
+	serie: string;
+	ultimo_correlativo: number;
+	activa: boolean;
+	bloqueada: boolean;
+	motivo_bloqueo?: string;
+}
+
+export interface KPIsResponse {
+	por_estado: Record<string, number>;
+	total_emitido_pen: string;
+	total_emitido_usd: string;
+	cantidad: number;
+	por_dia: { fecha: string; total: string }[];
+}
+
+export interface ColaStatsDTO {
+	topic: string;
+	lag: number;
+	en_espera: number;
+}
+
+export interface AtascadoDTO {
+	id: string;
+	file_name: string;
+	estado: EstadoCPE;
+	nivel?: string;
+	resultado?: string;
+	last_error?: string;
+	updated_at: string;
+}
+
+export interface ResilienciaResponse {
+	colas: ColaStatsDTO[];
+	kafka_ok: boolean;
+	outbox_pendiente: number;
+	dlq: AtascadoDTO[];
+	en_reintento: AtascadoDTO[];
+}
+
+export interface ValidacionDTO {
+	id: number;
+	num_ruc: string;
+	cod_comp: string;
+	cod_comp_desc?: string;
+	serie: string;
+	numero: string;
+	fecha_emision: string;
+	monto: string;
+	estado_cp: string;
+	estado_cp_desc?: string;
+	estado_ruc: string;
+	estado_ruc_desc?: string;
+	cond_domi_ruc: string;
+	cond_domi_ruc_desc?: string;
+	observaciones: string[];
+	simulado: boolean;
+	created_at: string;
+}
+
+export interface CPEEvent {
+	comprobante_id: string;
+	file_name?: string;
+	estado: EstadoCPE;
+	detalle?: string;
+	at: string;
+}
+
+export interface DraftPayload {
+	kind: 'emitir_cpe' | 'reencolar_cpe';
+	titulo: string;
+	resumen: string;
+	advertencia?: string;
+	cpe_request?: CPERequest;
+	totales?: TotalesDTO;
+	comprobante_id?: string;
+	file_name?: string;
+	estado_actual?: string;
+	ultimo_error?: string;
+}
+
+export interface AgentChatMessage {
+	role: 'user' | 'assistant';
+	content: string;
+}

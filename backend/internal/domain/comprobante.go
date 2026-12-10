@@ -189,6 +189,11 @@ func (c Comprobante) ValidarEstructura() error {
 		if strings.TrimSpace(d.CuentaBN) == "" {
 			return errVal("la detracción requiere la cuenta del Banco de la Nación")
 		}
+		if d.MedioPago != "" {
+			if _, ok := MediosPago[d.MedioPago]; !ok {
+				return errVal("medio de pago de detracción %q inválido", d.MedioPago)
+			}
+		}
 	}
 	if p := c.Percepcion; p != nil {
 		if _, ok := CodigosPercepcion[p.Codigo]; !ok {
