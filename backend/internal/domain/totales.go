@@ -92,6 +92,9 @@ func Calcular(c Comprobante, tasaIGV decimal.Decimal) (Totales, error) {
 	return t, nil
 }
 
+// masDecimales indica si d tiene más de n decimales significativos (los ceros finales no cuentan).
+func masDecimales(d decimal.Decimal, n int32) bool { return !d.Equal(d.Round(n)) }
+
 // Validar = ValidarEstructura + Calcular + reglas que dependen de montos.
 func (c Comprobante) Validar(tasaIGV decimal.Decimal) (Totales, error) {
 	if err := c.ValidarEstructura(); err != nil {
@@ -101,9 +104,21 @@ func (c Comprobante) Validar(tasaIGV decimal.Decimal) (Totales, error) {
 		c.Referencia.Tipo == TipoFactura && c.Cliente.TipoDoc != "6" {
 		return Totales{}, errVal("la nota sobre factura requiere cliente con RUC")
 	}
+	switch {
+	case masDecimales(c.DescuentoGlobal, 2):
+		return Totales{}, errVal("descuento global admite hasta 2 decimales")
+	case masDecimales(c.TipoCambio, 6):
+		return Totales{}, errVal("tipo de cambio admite hasta 6 decimales")
+	}
 	for i, it := range c.Items {
 		bruto := it.Cantidad.Mul(it.ValorUnitario)
 		switch {
+		case masDecimales(it.Cantidad, 3):
+			return Totales{}, errVal("ítem %d: cantidad admite hasta 3 decimales", i+1)
+		case masDecimales(it.ValorUnitario, 6):
+			return Totales{}, errVal("ítem %d: valor unitario admite hasta 6 decimales", i+1)
+		case masDecimales(it.Descuento, 2):
+			return Totales{}, errVal("ítem %d: descuento admite hasta 2 decimales", i+1)
 		case it.ValorUnitario.IsNegative():
 			return Totales{}, errVal("ítem %d: valor unitario negativo", i+1)
 		case it.Descuento.IsNegative():
@@ -117,6 +132,9 @@ func (c Comprobante) Validar(tasaIGV decimal.Decimal) (Totales, error) {
 	for _, q := range c.Cuotas {
 		if !q.Monto.IsPositive() {
 			return Totales{}, errVal("cuota %d: monto debe ser mayor a 0", q.Numero)
+		}
+		if masDecimales(q.Monto, 2) {
+			return Totales{}, errVal("cuota %d: monto admite hasta 2 decimales", q.Numero)
 		}
 	}
 	t, err := Calcular(c, tasaIGV)

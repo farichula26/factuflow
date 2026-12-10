@@ -136,6 +136,22 @@ func TestValidar(t *testing.T) {
 			c.Items = []Item{i}
 		}, "x", "valor de venta"},
 		{"cuota_monto_negativo", func(c *Comprobante) { cred(c, cuotas("1100", "-62", 30, 60)) }, "x", "monto"},
+		{"descuento_item_3_decimales", func(c *Comprobante) {
+			i := it("1", "100", g)
+			i.Descuento = d("1.005")
+			c.Items = []Item{i}
+		}, "x", "ítem 1: descuento admite hasta 2 decimales"},
+		{"descuento_global_3_decimales", func(c *Comprobante) { c.DescuentoGlobal = d("10.005") }, "x", "descuento global admite hasta 2 decimales"},
+		{"cuota_3_decimales", func(c *Comprobante) { cred(c, cuotas("500.005", "537.995", 30, 60)) }, "x", "cuota 1: monto admite hasta 2 decimales"},
+		{"cantidad_4_decimales", func(c *Comprobante) { c.Items = []Item{it("1.0005", "100", g)} }, "x", "ítem 1: cantidad admite hasta 3 decimales"},
+		{"valor_unitario_7_decimales", func(c *Comprobante) { c.Items = []Item{it("1", "100.0000005", g)} }, "x", "ítem 1: valor unitario admite hasta 6 decimales"},
+		{"tipo_cambio_7_decimales", func(c *Comprobante) { c.Moneda, c.TipoCambio = "USD", d("3.7500005") }, "x", "tipo de cambio admite hasta 6 decimales"},
+		{"escala_maxima_y_ceros_finales_ok", func(c *Comprobante) {
+			i := it("1.500000", "100.123456000", g)
+			i.Descuento = d("1.10000")
+			c.Items = []Item{i}
+			c.Moneda, c.TipoCambio = "USD", d("3.123456000")
+		}, "", ""},
 		{"nota_factura_sin_ruc", func(c *Comprobante) {
 			c.Tipo, c.Cliente = TipoNotaCredito, Cliente{TipoDoc: "1", NumDoc: "12345678"}
 			c.Referencia = &Referencia{Tipo: TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01"}
