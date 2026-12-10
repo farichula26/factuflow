@@ -313,7 +313,7 @@ func TestProcessorEnviandoConLeaseVigenteNoReenvia(t *testing.T) {
 	if len(m.Sends) != 0 || pv.finds != 0 || len(st.intentos) != 0 || st.c.Estado != domain.EstadoEnviando {
 		t.Fatalf("sends=%d finds=%d intentos=%v estado=%s", len(m.Sends), pv.finds, st.intentos, st.c.Estado)
 	}
-	if n.Topic != "cpe.retry.1m" || n.Env.Attempt != 2 || !n.Env.NotBefore.Equal(t0.Add(defaultLease)) {
+	if n.Topic != "cpe.retry.1m" || n.Env.Attempt != 2 || !n.Env.NotBefore.Equal(t0.Add(defaultLease+time.Minute)) {
 		t.Fatalf("next = %+v, se esperaba diferido un lease sin consumir intento", n)
 	}
 }

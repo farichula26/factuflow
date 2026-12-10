@@ -22,6 +22,8 @@ type Store interface {
 }
 
 // defaultLease cubre Find+Send (20 s de timeout cada uno) y queda por debajo del menor delay de producción (1m).
+// Un reclamo fallido se difiere lease+Delays[0], así un reintento tras un Send ambiguo de otro handler conserva
+// el mismo margen que la escalera normal (≥ Delays[0]) para que el proveedor indexe el documento.
 const defaultLease = 45 * time.Second
 
 var _ Store = (*repository.Repo)(nil)
@@ -86,7 +88,7 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 	if !ok {
 		// Otro handler tiene el envío en curso (o murió con el lease tomado): se difiere sin consumir intento.
 		// Si ese handler termina, este mensaje llegará como duplicado y será no-op; si murió, reclamará al vencer.
-		env.NotBefore = now.Add(lease)
+		env.NotBefore = now.Add(lease + p.Ladder.Delays[0])
 		return Next{Topic: p.Ladder.Topics[0], Env: env}, nil
 	}
 	p.notify(c.ID, fileName, domain.EstadoEnviando, "enviando", now)
