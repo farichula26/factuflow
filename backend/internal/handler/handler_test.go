@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -222,6 +223,35 @@ func TestLoginThrottle(t *testing.T) {
 	}
 }
 
+// Ráfaga concurrente desde una IP: el intento se reserva antes de bcrypt, así que solo 5 llegan a verificar la clave.
+func TestLoginThrottleConcurrente(t *testing.T) {
+	s, _ := nuevoServer(t)
+	h := s.Routes()
+	const n = 20
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"usuario":"admin","clave":"mala"}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	cuenta := map[int]int{}
+	for c := range codes {
+		cuenta[c]++
+	}
+	if cuenta[http.StatusUnauthorized] > maxFallos || cuenta[http.StatusUnauthorized]+cuenta[http.StatusTooManyRequests] != n {
+		t.Errorf("respuestas = %v; se esperaba a lo más %d × 401 y el resto 429", cuenta, maxFallos)
+	}
+}
+
 func TestContentTypeRequerido415(t *testing.T) {
 	s, _ := nuevoServer(t)
 	ck := sesion(t, s)
@@ -304,5 +334,29 @@ func TestHubDescartaSiLleno(t *testing.T) {
 	}
 	if len(ch) != 32 {
 		t.Errorf("buffer = %d", len(ch))
+	}
+}
+
+func TestThrottleVentana(t *testing.T) {
+	var th throttle
+	t0 := time.Now()
+	for i := 0; i < maxFallos; i++ {
+		if !th.reservar("ip", t0) {
+			t.Fatalf("intento %d rechazado", i+1)
+		}
+	}
+	if th.reservar("ip", t0.Add(ventanaFallos-time.Second)) || !th.reservar("otra", t0) {
+		t.Error("el bloqueo debe ser por IP y durar la ventana")
+	}
+	if !th.reservar("ip", t0.Add(ventanaFallos)) {
+		t.Error("tras el bloqueo la IP vuelve a tener intentos")
+	}
+	th.reservar("x", t0)
+	if !th.reservar("x", t0.Add(ventanaFallos+time.Second)) || th.m["x"].n != 1 {
+		t.Error("los intentos fuera de la ventana no se acumulan")
+	}
+	th.exito("ip")
+	if _, ok := th.m["ip"]; ok {
+		t.Error("el éxito debe borrar el registro")
 	}
 }

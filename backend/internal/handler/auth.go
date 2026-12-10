@@ -97,15 +97,6 @@ func secure(r *http.Request) bool {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
-	now := time.Now()
-	if s.throttle.bloqueado(ip, now) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "demasiados intentos; espere 15 minutos"})
-		return
-	}
 	var req struct {
 		Usuario string `json:"usuario"`
 		Clave   string `json:"clave"`
@@ -113,13 +104,22 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	now := time.Now()
+	// La reserva cuenta el intento antes de bcrypt: una ráfaga concurrente no supera maxFallos verificaciones.
+	if !s.throttle.reservar(ip, now) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "demasiados intentos; espere 15 minutos"})
+		return
+	}
 	// bcrypt siempre, para que un usuario inválido no responda más rápido.
 	claveOK := bcrypt.CompareHashAndPassword([]byte(s.Cfg.AdminPasswordHash), []byte(req.Clave)) == nil
 	userOK := subtle.ConstantTimeCompare([]byte(req.Usuario), []byte(s.Cfg.AdminUser)) == 1
 	if !claveOK || !userOK {
-		s.throttle.fallo(ip, now)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "usuario o clave incorrectos"})
-		return
+		return // el intento reservado queda contado como fallo
 	}
 	s.throttle.exito(ip)
 	http.SetCookie(w, &http.Cookie{Name: cookieSesion, Value: s.firmar(s.Cfg.AdminUser, now.Add(duracionSesion)), Path: "/",
@@ -136,47 +136,53 @@ func (s *Server) me(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"usuario": s.Cfg.AdminUser, "ambiente": s.Cfg.APISUNATEnv})
 }
 
-// throttle bloquea una IP 15 min tras 5 logins fallidos dentro de 15 min.
+// throttle admite 5 intentos de login por IP en 15 min; al 5.º bloquea la IP 15 min. Un login exitoso
+// borra el registro. Los intentos se reservan bajo el mutex antes de bcrypt (los fallidos y los en curso cuentan).
 // shortcut: memoria del proceso (se pierde al reiniciar) y por RemoteAddr (detrás de un proxy todos comparten IP);
 // pasar a Postgres y a la IP del proxy de confianza si la API sale de la LAN.
 type throttle struct {
 	mu sync.Mutex
-	m  map[string]*fallosIP
+	m  map[string]*intentosIP
 }
 
-type fallosIP struct {
+type intentosIP struct {
 	n            int
-	desde, hasta time.Time // inicio de la ventana; fin del bloqueo
+	desde, hasta time.Time // inicio de la ventana; fin del bloqueo (cero si no está bloqueada)
 }
 
-func (t *throttle) bloqueado(ip string, now time.Time) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	f := t.m[ip]
-	return f != nil && now.Before(f.hasta)
+// vencido: ventana sin bloqueo ya pasada, o bloqueo terminado.
+func (f *intentosIP) vencido(now time.Time) bool {
+	if f.hasta.IsZero() {
+		return now.Sub(f.desde) > ventanaFallos
+	}
+	return !now.Before(f.hasta)
 }
 
-func (t *throttle) fallo(ip string, now time.Time) {
+// reservar cuenta un intento de ip; false si la IP está bloqueada (no se debe verificar la clave).
+func (t *throttle) reservar(ip string, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.m == nil {
-		t.m = map[string]*fallosIP{}
+		t.m = map[string]*intentosIP{}
 	}
-	for k, f := range t.m { // poda: ventana y bloqueo vencidos
-		if now.Sub(f.desde) > ventanaFallos && !now.Before(f.hasta) {
+	for k, f := range t.m { // poda de registros vencidos (incluye el de ip si venció)
+		if f.vencido(now) {
 			delete(t.m, k)
 		}
 	}
 	f := t.m[ip]
 	if f == nil {
-		f = &fallosIP{desde: now}
+		f = &intentosIP{desde: now}
 		t.m[ip] = f
+	}
+	if !f.hasta.IsZero() {
+		return false
 	}
 	f.n++
 	if f.n >= maxFallos {
 		f.hasta = now.Add(ventanaFallos)
-		f.n, f.desde = 0, now
 	}
+	return true
 }
 
 func (t *throttle) exito(ip string) {
