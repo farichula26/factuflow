@@ -1,0 +1,129 @@
+package domain
+
+import "github.com/shopspring/decimal"
+
+var umbralPEN = decimal.NewFromInt(700)
+
+type Linea struct {
+	Item
+	ValorVenta, IGV, PrecioUnitario, Total decimal.Decimal
+}
+
+type Totales struct {
+	Lineas                                                    []Linea
+	Gravada, Exonerada, Inafecta, DescuentoGlobal, IGV, Total decimal.Decimal
+	Detraccion                                                decimal.Decimal // en PEN, entero
+	Retencion, Percepcion                                     decimal.Decimal
+	TotalConPercepcion, NetoPendiente                         decimal.Decimal
+}
+
+func pct(p decimal.Decimal) decimal.Decimal { return p.Div(decimal.NewFromInt(100)) }
+
+// Calcular computa líneas y totales. Redondeo: Round(2) (mitad hacia afuera), detracción Round(0).
+func Calcular(c Comprobante, tasaIGV decimal.Decimal) (Totales, error) {
+	var t Totales
+	uno := decimal.NewFromInt(1)
+	for _, it := range c.Items {
+		l := Linea{Item: it, PrecioUnitario: it.ValorUnitario}
+		l.ValorVenta = it.Cantidad.Mul(it.ValorUnitario).Sub(it.Descuento).Round(2)
+		switch it.Afectacion {
+		case AfectacionGravado:
+			l.IGV = l.ValorVenta.Mul(tasaIGV).Round(2)
+			l.PrecioUnitario = it.ValorUnitario.Mul(uno.Add(tasaIGV)).Round(2)
+			t.Gravada = t.Gravada.Add(l.ValorVenta)
+		case AfectacionExonerado:
+			t.Exonerada = t.Exonerada.Add(l.ValorVenta)
+		case AfectacionInafecto:
+			t.Inafecta = t.Inafecta.Add(l.ValorVenta)
+		}
+		l.Total = l.ValorVenta.Add(l.IGV)
+		t.Lineas = append(t.Lineas, l)
+	}
+
+	t.DescuentoGlobal = c.DescuentoGlobal
+	if t.DescuentoGlobal.IsNegative() {
+		return t, errVal("el descuento global no puede ser negativo")
+	}
+	if t.DescuentoGlobal.IsPositive() {
+		if !t.Gravada.IsPositive() {
+			return t, errVal("el descuento global requiere operaciones gravadas")
+		}
+		if t.DescuentoGlobal.GreaterThan(t.Gravada) {
+			return t, errVal("el descuento global %s excede la base gravada %s",
+				t.DescuentoGlobal.StringFixed(2), t.Gravada.StringFixed(2))
+		}
+	}
+	t.IGV = t.Gravada.Sub(t.DescuentoGlobal).Mul(tasaIGV).Round(2)
+	t.Total = t.Gravada.Sub(t.DescuentoGlobal).Add(t.Exonerada).Add(t.Inafecta).Add(t.IGV)
+
+	tc := uno
+	if c.Moneda == "USD" {
+		tc = c.TipoCambio
+	}
+	totalPEN := t.Total.Mul(tc).Round(2)
+
+	t.TotalConPercepcion = t.Total
+	t.NetoPendiente = t.Total
+	if c.Detraccion != nil {
+		if !totalPEN.GreaterThan(umbralPEN) {
+			return t, errVal("detracción solo procede en operaciones > S/ 700")
+		}
+		t.Detraccion = totalPEN.Mul(pct(c.Detraccion.Porcentaje)).Round(0)
+		detMoneda := t.Detraccion
+		if c.Moneda == "USD" {
+			detMoneda = t.Detraccion.Div(tc).Round(2)
+		}
+		t.NetoPendiente = t.NetoPendiente.Sub(detMoneda)
+	}
+	if c.Retencion != nil {
+		if !totalPEN.GreaterThan(umbralPEN) {
+			return t, errVal("retención solo procede en operaciones > S/ 700")
+		}
+		t.Retencion = t.Total.Mul(pct(c.Retencion.Porcentaje)).Round(2)
+		t.NetoPendiente = t.NetoPendiente.Sub(t.Retencion)
+	}
+	if c.Percepcion != nil {
+		t.Percepcion = t.Total.Mul(pct(c.Percepcion.Porcentaje)).Round(2)
+		t.TotalConPercepcion = t.Total.Add(t.Percepcion)
+		t.NetoPendiente = t.NetoPendiente.Add(t.Percepcion)
+	}
+	return t, nil
+}
+
+// Validar = ValidarEstructura + Calcular + reglas que dependen de montos.
+func (c Comprobante) Validar(tasaIGV decimal.Decimal) (Totales, error) {
+	if err := c.ValidarEstructura(); err != nil {
+		return Totales{}, err
+	}
+	if (c.Tipo == TipoNotaCredito || c.Tipo == TipoNotaDebito) &&
+		c.Referencia.Tipo == TipoFactura && c.Cliente.TipoDoc != "6" {
+		return Totales{}, errVal("la nota sobre factura requiere cliente con RUC")
+	}
+	t, err := Calcular(c, tasaIGV)
+	if err != nil {
+		return t, err
+	}
+	if c.Tipo == TipoBoleta && c.Cliente.TipoDoc == "0" {
+		tc := decimal.NewFromInt(1)
+		if c.Moneda == "USD" {
+			tc = c.TipoCambio
+		}
+		if t.Total.Mul(tc).Round(2).GreaterThanOrEqual(umbralPEN) {
+			return t, errVal("la boleta de S/ 700 o más requiere cliente identificado")
+		}
+	}
+	if c.FormaPago == "Credito" {
+		var suma decimal.Decimal
+		for _, q := range c.Cuotas {
+			if !q.Vencimiento.After(c.FechaEmision) {
+				return t, errVal("la cuota %d vence en o antes de la fecha de emisión", q.Numero)
+			}
+			suma = suma.Add(q.Monto)
+		}
+		if !suma.Equal(t.NetoPendiente) {
+			return t, errVal("las cuotas suman %s y el neto pendiente es %s",
+				suma.StringFixed(2), t.NetoPendiente.StringFixed(2))
+		}
+	}
+	return t, nil
+}
