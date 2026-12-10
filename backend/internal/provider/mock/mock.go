@@ -1,0 +1,97 @@
+// Package mock es un InvoicingProvider en memoria para tests.
+package mock
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/farid/factuflow/internal/provider"
+)
+
+type Mock struct {
+	mu sync.Mutex
+
+	FailSendN      int   // primeros N Send fallan con SendErr (sin registrar el documento)
+	SendErr        error // por defecto *TransientError{Ambiguo:false}
+	AmbiguousSendN int   // primeros N Send registran el documento y devuelven TransientError{Ambiguo:true}
+	StatusSeq      []provider.Status
+	Docs           map[string]provider.Documento
+	LastNumbers    map[string]int // "tipo-serie" -> último número
+	Sends          []string       // fileName de cada Send
+
+	getCalls int
+}
+
+func New() *Mock {
+	return &Mock{Docs: map[string]provider.Documento{}, LastNumbers: map[string]int{}}
+}
+
+func (m *Mock) Send(_ context.Context, fileName string, _ []byte, _ string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Sends = append(m.Sends, fileName)
+	if m.FailSendN > 0 {
+		m.FailSendN--
+		if m.SendErr != nil {
+			return "", m.SendErr
+		}
+		return "", &provider.TransientError{Err: fmt.Errorf("mock: fallo de envío")}
+	}
+	id := "mock-" + strconv.Itoa(len(m.Docs)+1)
+	m.Docs[id] = provider.Documento{ID: id, Status: provider.Pendiente, FileName: fileName}
+	if m.AmbiguousSendN > 0 {
+		m.AmbiguousSendN--
+		return "", &provider.TransientError{Err: fmt.Errorf("mock: timeout"), Ambiguo: true}
+	}
+	return id, nil
+}
+
+func (m *Mock) Get(_ context.Context, id string) (provider.Documento, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.Docs[id]
+	if !ok {
+		return provider.Documento{}, &provider.RejectedError{HTTPStatus: 400, Detail: "documento no encontrado"}
+	}
+	if n := len(m.StatusSeq); n > 0 {
+		i := m.getCalls
+		if i >= n {
+			i = n - 1
+		}
+		d.Status = m.StatusSeq[i]
+		m.getCalls++
+	}
+	return d, nil
+}
+
+func (m *Mock) FindBySerieNumero(_ context.Context, tipo, serie string, numero int) (*provider.Documento, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, d := range m.Docs {
+		p := strings.Split(d.FileName, "-") // RUC-TT-SSSS-NNNNNNNN
+		if len(p) != 4 || p[1] != tipo || p[2] != serie {
+			continue
+		}
+		if n, err := strconv.Atoi(p[3]); err == nil && n == numero {
+			d := d
+			return &d, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *Mock) PDF(context.Context, string, string, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("%PDF-mock")), nil
+}
+
+func (m *Mock) LastNumber(_ context.Context, tipo, serie string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.LastNumbers[tipo+"-"+serie], nil
+}
+
+var _ provider.InvoicingProvider = (*Mock)(nil)
