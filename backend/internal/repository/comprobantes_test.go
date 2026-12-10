@@ -163,7 +163,7 @@ func TestCrearYObtenerRoundTrip(t *testing.T) {
 		t.Fatalf("totales = %+v", gt)
 	}
 	fn, body, err := r.DocumentBody(ctx, out.ID)
-	if err != nil || fn != "20123456789-01-F001-00000001" || string(body) != `{"n": 1}` {
+	if err != nil || fn != "20123456789-01-F001-00000001" || string(body) != `{"n":1}` {
 		t.Fatalf("fn=%s body=%s err=%v", fn, body, err)
 	}
 	if _, _, err := r.Obtener(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, domain.ErrNoEncontrado) {
@@ -174,6 +174,33 @@ func TestCrearYObtenerRoundTrip(t *testing.T) {
 	}
 	if ls, _, _ := r.Listar(ctx, Filtro{Estado: "ENCOLADO"}); len(ls) != 1 || !ls[0].Total.Equal(tot.Total) || ls[0].Moneda != "PEN" || ls[0].FechaEmision.IsZero() {
 		t.Errorf("listar sin total/moneda/fecha: %+v", ls)
+	}
+}
+
+// El documentBody se envía tal cual a APISUNAT y el orden de claves es la secuencia UBL: jsonb lo reordenaba
+// (claves cortas primero) y SUNAT respondía 0306 "No se puede leer (parsear) el archivo XML".
+func TestDocumentBodyConservaOrdenDeClaves(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	orig := `{"cbc:UBLVersionID":"2.1","cac:Party":{"cbc:ID":"150101","cbc:AddressTypeCode":"0000","cac:AddressLine":{}}}`
+	out, err := r.CrearComprobante(ctx, c, tot, ruc, func(domain.Comprobante) ([]byte, error) { return []byte(orig), nil },
+		"cpe.emit", func(id, _ string) []byte { return []byte(`{}`) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, b, err := r.DocumentBody(ctx, out.ID); err != nil || string(b) != orig {
+		t.Fatalf("body = %s err=%v", b, err)
+	}
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, Intento{Op: "send"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Editar(ctx, out.ID, c, tot, []byte(`{"n":"nuevo"}`), "cpe.emit", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	var previo string
+	if err := pool.QueryRow(ctx, `SELECT body_previo::text FROM intentos WHERE comprobante_id=$1 AND op='edicion'`, out.ID).Scan(&previo); err != nil || previo != orig {
+		t.Fatalf("body_previo = %s err=%v", previo, err)
 	}
 }
 
@@ -258,7 +285,7 @@ func TestEditarYReencolar(t *testing.T) {
 	if len(g.Items) != 2 || g.Items[0].Descripcion != "Otro" {
 		t.Fatalf("items = %+v", g.Items)
 	}
-	if _, b, err := r.DocumentBody(ctx, out.ID); err != nil || string(b) != `{"n": "nuevo"}` {
+	if _, b, err := r.DocumentBody(ctx, out.ID); err != nil || string(b) != `{"n":"nuevo"}` {
 		t.Fatalf("body = %s err=%v", b, err)
 	}
 	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE op='edicion' AND body_previo->>'n'='1'`); n != 1 {

@@ -12,7 +12,7 @@ func TestMigrate(t *testing.T) {
 		t.Fatalf("segunda migración: %v", err)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != 3 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != 4 {
 		t.Fatalf("schema_migrations filas = %d, err = %v", n, err)
 	}
 	for _, tbl := range []string{"series", "comprobantes", "comprobante_items", "comprobante_cuotas", "intentos", "outbox", "validaciones"} {
