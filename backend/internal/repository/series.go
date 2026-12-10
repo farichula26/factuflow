@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/farid/factuflow/internal/domain"
 )
@@ -36,9 +39,9 @@ func (r *Repo) BloquearSerie(ctx context.Context, id int, motivo string) error {
 	return nil
 }
 
-// ReconciliarSerie fija ultimo_correlativo y desbloquea.
+// ReconciliarSerie lleva ultimo_correlativo a ultimo sin retroceder (bajar chocaría con CPE ya numerados) y desbloquea.
 func (r *Repo) ReconciliarSerie(ctx context.Context, id int, ultimo int) error {
-	ct, err := r.Pool.Exec(ctx, `UPDATE series SET ultimo_correlativo=$2, bloqueada=false, motivo_bloqueo=NULL WHERE id=$1`, id, ultimo)
+	ct, err := r.Pool.Exec(ctx, `UPDATE series SET ultimo_correlativo=GREATEST(ultimo_correlativo,$2), bloqueada=false, motivo_bloqueo=NULL WHERE id=$1`, id, ultimo)
 	if err != nil {
 		return fmt.Errorf("reconciliar serie: %w", err)
 	}
@@ -48,9 +51,15 @@ func (r *Repo) ReconciliarSerie(ctx context.Context, id int, ultimo int) error {
 	return nil
 }
 
-func (r *Repo) UpsertSerie(ctx context.Context, tipo domain.TipoComprobante, serie string) error {
-	if _, err := r.Pool.Exec(ctx, `INSERT INTO series (tipo, serie) VALUES ($1,$2) ON CONFLICT (tipo, serie) DO NOTHING`, string(tipo), serie); err != nil {
-		return fmt.Errorf("upsert serie: %w", err)
+// UpsertSerie crea la serie bloqueada hasta verificarla con APISUNAT. creada=false (id 0) si ya existía; no la toca.
+func (r *Repo) UpsertSerie(ctx context.Context, tipo domain.TipoComprobante, serie string) (id int, creada bool, err error) {
+	err = r.Pool.QueryRow(ctx, `INSERT INTO series (tipo, serie, bloqueada, motivo_bloqueo) VALUES ($1,$2,true,'verificando con APISUNAT')
+		ON CONFLICT (tipo, serie) DO NOTHING RETURNING id`, string(tipo), serie).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
 	}
-	return nil
+	if err != nil {
+		return 0, false, fmt.Errorf("upsert serie: %w", err)
+	}
+	return id, true, nil
 }

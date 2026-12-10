@@ -113,26 +113,31 @@ func (s *Server) crearSerie(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	tipo := domain.TipoComprobante(req.Tipo)
-	if err := s.Repo.UpsertSerie(ctx, tipo, req.Serie); err != nil {
-		writeErr(w, r, err)
-		return
-	}
-	sr, err := s.buscarSerie(ctx, func(x repository.Serie) bool { return x.Tipo == tipo && x.Serie == req.Serie })
+	// Nace bloqueada: una serie nueva puede tener números previos en APISUNAT y sin verificarla no se emite.
+	id, creada, err := s.Repo.UpsertSerie(ctx, tipo, req.Serie)
 	if err != nil {
 		writeErr(w, r, err)
 		return
 	}
-	// Una serie nueva puede tener números previos en APISUNAT: sin verificarla no se emite.
+	if !creada {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "la serie ya existe; use reconciliar para verificarla con APISUNAT"})
+		return
+	}
 	n, err := s.Provider.LastNumber(ctx, req.Tipo, req.Serie)
-	if err != nil {
+	switch {
+	case err != nil:
 		slog.Warn("serie nueva sin verificar en APISUNAT", "serie", req.Serie, "err", err)
-		err = s.Repo.BloquearSerie(ctx, sr.ID, "no se pudo verificar con APISUNAT: reconcilie la serie")
-	} else {
-		err = bloquearSiAdelantada(ctx, s.Repo, sr, n)
+		err = s.Repo.BloquearSerie(ctx, id, "no se pudo verificar con APISUNAT: reconcilie la serie")
+	case n > 0:
+		err = s.Repo.BloquearSerie(ctx, id, fmt.Sprintf("APISUNAT=%d, local=0: reconcilie la serie", n))
+	default:
+		err = s.Repo.ReconciliarSerie(ctx, id, 0)
 	}
-	if err == nil {
-		sr, err = s.buscarSerie(ctx, func(x repository.Serie) bool { return x.ID == sr.ID })
+	if err != nil {
+		writeErr(w, r, err)
+		return
 	}
+	sr, err := s.buscarSerie(ctx, func(x repository.Serie) bool { return x.ID == id })
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -140,7 +145,7 @@ func (s *Server) crearSerie(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, serieDTO(sr))
 }
 
-// reconciliarSerie fija ultimo_correlativo con el lastNumber de APISUNAT (sin retroceder bajo el local) y desbloquea.
+// reconciliarSerie lleva ultimo_correlativo al lastNumber de APISUNAT (sin retroceder bajo el local) y desbloquea.
 func (s *Server) reconciliarSerie(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.Atoi(chi.URLParam(r, "id"))
 	if err != nil {
@@ -159,8 +164,8 @@ func (s *Server) reconciliarSerie(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "APISUNAT no respondió; intente de nuevo"})
 		return
 	}
-	// Retroceder bajo el local chocaría con CPE ya numerados (UNIQUE tipo+serie+correlativo).
-	if err := s.Repo.ReconciliarSerie(ctx, id, max(n, sr.UltimoCorrelativo)); err != nil {
+	// ReconciliarSerie no retrocede bajo el contador local (lo compara dentro del UPDATE, no con sr leído antes).
+	if err := s.Repo.ReconciliarSerie(ctx, id, n); err != nil {
 		writeErr(w, r, err)
 		return
 	}

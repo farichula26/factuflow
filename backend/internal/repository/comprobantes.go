@@ -87,12 +87,12 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 	}
 	err = r.inTx(ctx, func(tx pgx.Tx) error {
 		var ultimo int
-		var bloqueada bool
-		if err := tx.QueryRow(ctx, `SELECT ultimo_correlativo, bloqueada FROM series WHERE tipo=$1 AND serie=$2 FOR UPDATE`,
-			string(c.Tipo), c.Serie).Scan(&ultimo, &bloqueada); err != nil {
+		var bloqueada, activa bool
+		if err := tx.QueryRow(ctx, `SELECT ultimo_correlativo, bloqueada, activa FROM series WHERE tipo=$1 AND serie=$2 FOR UPDATE`,
+			string(c.Tipo), c.Serie).Scan(&ultimo, &bloqueada, &activa); err != nil {
 			return fmt.Errorf("reservar serie %s: %w", c.Serie, notFound(err))
 		}
-		if bloqueada {
+		if bloqueada || !activa { // una serie inactiva no se verifica al arrancar: emitir en ella podría chocar
 			return fmt.Errorf("serie %s: %w", c.Serie, domain.ErrSerieBloqueada)
 		}
 		c.Correlativo = ultimo + 1

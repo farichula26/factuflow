@@ -24,7 +24,7 @@ type KPIs struct {
 
 // KPIs resume los CPE con fecha_emision en [desde, hasta].
 func (r *Repo) KPIs(ctx context.Context, desde, hasta time.Time) (KPIs, error) {
-	rows, err := r.Pool.Query(ctx, `SELECT estado, moneda, fecha_emision, count(*), sum(total), sum(round(total*COALESCE(tipo_cambio,1),2))
+	rows, err := r.Pool.Query(ctx, `SELECT estado, moneda, fecha_emision, count(*), sum(total), sum(round(total*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2))
 		FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1,2,3 ORDER BY 3`, desde, hasta)
 	if err != nil {
 		return KPIs{}, fmt.Errorf("kpis: %w", err)

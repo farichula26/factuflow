@@ -71,7 +71,11 @@ func testRepo(t *testing.T) *repository.Repo {
 		t domain.TipoComprobante
 		s string
 	}{{domain.TipoFactura, "F001"}, {domain.TipoBoleta, "B001"}} {
-		if err := r.UpsertSerie(ctx, s.t, s.s); err != nil {
+		id, _, err := r.UpsertSerie(ctx, s.t, s.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.ReconciliarSerie(ctx, id, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

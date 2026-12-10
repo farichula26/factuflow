@@ -22,7 +22,18 @@ func d(s string) decimal.Decimal { return decimal.RequireFromString(s) }
 func nuevoRepo(t *testing.T) (*Repo, *pgxpool.Pool) {
 	pool := testPool(t)
 	r := &Repo{Pool: pool}
-	if err := r.UpsertSerie(context.Background(), domain.TipoFactura, "F001"); err != nil {
+	ctx := context.Background()
+	id, creada, err := r.UpsertSerie(ctx, domain.TipoFactura, "F001")
+	if err != nil || !creada {
+		t.Fatalf("crear serie: %v %v", creada, err)
+	}
+	if ss, _ := r.Series(ctx); len(ss) != 1 || !ss[0].Bloqueada { // nace bloqueada hasta verificarla
+		t.Fatalf("series = %+v", ss)
+	}
+	if _, creada, err := r.UpsertSerie(ctx, domain.TipoFactura, "F001"); err != nil || creada {
+		t.Fatalf("serie repetida: %v %v", creada, err)
+	}
+	if err := r.ReconciliarSerie(ctx, id, 0); err != nil {
 		t.Fatal(err)
 	}
 	return r, pool
@@ -116,6 +127,38 @@ func TestCrearComprobanteSerieBloqueada(t *testing.T) {
 	}
 	if n := count(t, pool, `SELECT count(*) FROM outbox`); n != 0 {
 		t.Fatalf("outbox = %d", n)
+	}
+}
+
+func TestCrearComprobanteSerieInactiva(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	if _, err := pool.Exec(context.Background(), `UPDATE series SET activa=false`); err != nil {
+		t.Fatal(err)
+	}
+	c, tot := muestra()
+	if _, err := crear(r, c, tot); !errors.Is(err, domain.ErrSerieBloqueada) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM comprobantes`); n != 0 {
+		t.Fatalf("comprobantes = %d", n)
+	}
+}
+
+func TestReconciliarSerieNoRetrocede(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	ss, _ := r.Series(ctx)
+	if err := r.ReconciliarSerie(ctx, ss[0].ID, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.BloquearSerie(ctx, ss[0].ID, "prueba"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReconciliarSerie(ctx, ss[0].ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	if ss, _ = r.Series(ctx); ss[0].UltimoCorrelativo != 5 || ss[0].Bloqueada {
+		t.Fatalf("serie = %+v, se esperaba ultimo 5 y desbloqueada", ss[0])
 	}
 }
 

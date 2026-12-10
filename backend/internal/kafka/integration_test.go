@@ -68,7 +68,11 @@ func testRepo(t *testing.T) *repository.Repo {
 		t.Fatalf("migrate: %v", err)
 	}
 	r := &repository.Repo{Pool: pool}
-	if err := r.UpsertSerie(ctx, domain.TipoFactura, "F001"); err != nil {
+	id, _, err := r.UpsertSerie(ctx, domain.TipoFactura, "F001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReconciliarSerie(ctx, id, 0); err != nil {
 		t.Fatal(err)
 	}
 	return r

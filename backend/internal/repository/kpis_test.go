@@ -37,6 +37,9 @@ func TestKPIs(t *testing.T) {
 	usd := c
 	usd.Moneda, usd.TipoCambio = "USD", d("3.75")
 	aceptar(nuevo(usd).ID) // USD 236 (= S/ 885.00) el 10
+	penTC := c
+	penTC.TipoCambio = d("3.75")
+	aceptar(nuevo(penTC).ID) // PEN 236 con tipo de cambio informativo: no se multiplica
 	c.FechaEmision = dia(20)
 	aceptar(nuevo(c).ID) // fuera de rango
 
@@ -44,14 +47,14 @@ func TestKPIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.PorEstado["ACEPTADO"] != 3 || k.PorEstado["ENCOLADO"] != 1 || len(k.PorEstado) != 2 {
+	if k.PorEstado["ACEPTADO"] != 4 || k.PorEstado["ENCOLADO"] != 1 || len(k.PorEstado) != 2 {
 		t.Errorf("por_estado = %v", k.PorEstado)
 	}
-	if k.Cantidad != 3 || !k.TotalPEN.Equal(d("472")) || !k.TotalUSD.Equal(d("236")) {
+	if k.Cantidad != 4 || !k.TotalPEN.Equal(d("708")) || !k.TotalUSD.Equal(d("236")) {
 		t.Errorf("cantidad=%d pen=%s usd=%s", k.Cantidad, k.TotalPEN, k.TotalUSD)
 	}
 	if len(k.PorDia) != 2 || !k.PorDia[0].Fecha.Equal(dia(9)) || !k.PorDia[0].Total.Equal(d("236")) ||
-		!k.PorDia[1].Fecha.Equal(dia(10)) || !k.PorDia[1].Total.Equal(d("1121")) {
+		!k.PorDia[1].Fecha.Equal(dia(10)) || !k.PorDia[1].Total.Equal(d("1357")) {
 		t.Errorf("por_dia = %+v", k.PorDia)
 	}
 }
