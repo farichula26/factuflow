@@ -157,6 +157,7 @@ func (c *Client) Send(ctx context.Context, fileName string, body []byte, email s
 
 type docJSON struct {
 	ID         string            `json:"_id"`
+	IDGetAll   string            `json:"id"` // getAll usa "id" (observado en el sandbox)
 	DocumentID string            `json:"documentId"`
 	Status     provider.Status   `json:"status"`
 	XML        string            `json:"xml"`
@@ -180,8 +181,10 @@ func tolerant(raws []json.RawMessage) []string {
 
 func (d docJSON) doc() provider.Documento {
 	id := d.ID
-	if id == "" {
-		id = d.DocumentID
+	for _, alt := range []string{d.IDGetAll, d.DocumentID} {
+		if id == "" {
+			id = alt
+		}
 	}
 	return provider.Documento{ID: id, Status: d.Status, XMLURL: d.XML, CDRURL: d.CDR,
 		FileName: d.FileName, Faults: tolerant(d.Faults), Notes: tolerant(d.Notes)}
