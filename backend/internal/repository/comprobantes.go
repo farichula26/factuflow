@@ -19,9 +19,8 @@ type detJSON struct {
 }
 type retJSON struct{ Porcentaje, Monto decimal.Decimal }
 type perJSON struct {
-	Codigo             string
-	Porcentaje, Monto  decimal.Decimal
-	TotalConPercepcion decimal.Decimal
+	Codigo            string
+	Porcentaje, Monto decimal.Decimal
 }
 
 func jsonOpt(v any, ok bool) ([]byte, error) {
@@ -49,7 +48,7 @@ func jsonbs(c domain.Comprobante, t domain.Totales) (det, ret, per []byte, err e
 	}
 	if c.Percepcion != nil {
 		p := c.Percepcion
-		per, err = jsonOpt(perJSON{p.Codigo, p.Porcentaje, t.Percepcion, t.TotalConPercepcion}, true)
+		per, err = jsonOpt(perJSON{p.Codigo, p.Porcentaje, t.Percepcion}, true)
 	}
 	return
 }
@@ -114,12 +113,12 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 		if err := tx.QueryRow(ctx, `INSERT INTO comprobantes
 			(tipo, serie, correlativo, file_name, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc, cliente_nombre, cliente_email,
 			 gravada, exonerada, inafecta, igv, total, estado, document_body, ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc,
-			 tipo_operacion, tipo_cambio, forma_pago, descuento_global, detraccion, retencion, percepcion)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,$12,$13,$14,$15,'ENCOLADO',$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+			 tipo_operacion, tipo_cambio, forma_pago, descuento_global, detraccion, retencion, percepcion, neto_pendiente, total_con_percepcion)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,$12,$13,$14,$15,'ENCOLADO',$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
 			RETURNING id::text`,
 			string(c.Tipo), c.Serie, c.Correlativo, fileName, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
 			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, body, refTipo, refSerie, refCorr, motCod, motDesc,
-			c.TipoOperacion(), tc, c.FormaPago, t.DescuentoGlobal, det, ret, per).Scan(&c.ID); err != nil {
+			c.TipoOperacion(), tc, c.FormaPago, t.DescuentoGlobal, det, ret, per, t.NetoPendiente, t.TotalConPercepcion).Scan(&c.ID); err != nil {
 			return fmt.Errorf("insertar comprobante: %w", err)
 		}
 		if err := guardarDetalle(ctx, tx, c.ID, c, t); err != nil {
@@ -147,7 +146,7 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 const selectCols = `id::text, tipo, serie, correlativo, fecha_emision, moneda, COALESCE(tipo_cambio,0), cliente_tipo_doc, cliente_num_doc,
 	cliente_nombre, COALESCE(cliente_email,''), gravada, exonerada, inafecta, igv, total, descuento_global, forma_pago, estado,
 	COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), version,
-	ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc, detraccion, retencion, percepcion`
+	ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc, detraccion, retencion, percepcion, COALESCE(neto_pendiente,0), COALESCE(total_con_percepcion,0)`
 
 func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error) {
 	var c domain.Comprobante
@@ -159,7 +158,7 @@ func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, doma
 	err := r.Pool.QueryRow(ctx, `SELECT `+selectCols+` FROM comprobantes WHERE id=$1`, id).Scan(
 		&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.TipoCambio, &c.Cliente.TipoDoc, &c.Cliente.NumDoc,
 		&c.Cliente.Nombre, &c.Cliente.Email, &t.Gravada, &t.Exonerada, &t.Inafecta, &t.IGV, &t.Total, &c.DescuentoGlobal, &c.FormaPago, &estado,
-		&c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Version, &refTipo, &refSerie, &refCorr, &motCod, &motDesc, &det, &ret, &per)
+		&c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Version, &refTipo, &refSerie, &refCorr, &motCod, &motDesc, &det, &ret, &per, &t.NetoPendiente, &t.TotalConPercepcion)
 	if err != nil {
 		return c, t, fmt.Errorf("obtener comprobante %s: %w", id, notFound(err))
 	}
@@ -186,7 +185,7 @@ func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, doma
 		if err := json.Unmarshal(per, &d); err != nil {
 			return c, t, fmt.Errorf("leer percepción: %w", err)
 		}
-		c.Percepcion, t.Percepcion, t.TotalConPercepcion = &domain.Percepcion{Codigo: d.Codigo, Porcentaje: d.Porcentaje}, d.Monto, d.TotalConPercepcion
+		c.Percepcion, t.Percepcion = &domain.Percepcion{Codigo: d.Codigo, Porcentaje: d.Porcentaje}, d.Monto
 	}
 
 	rows, err := r.Pool.Query(ctx, `SELECT descripcion, unidad, cantidad, valor_unitario, descuento, afectacion_igv, igv, valor_venta, precio_unitario
@@ -359,9 +358,9 @@ func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t do
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado='ENCOLADO', version=version+1, updated_at=now(), document_body=$2,
 			fecha_emision=$3, moneda=$4, cliente_tipo_doc=$5, cliente_num_doc=$6, cliente_nombre=$7, cliente_email=NULLIF($8,''),
 			gravada=$9, exonerada=$10, inafecta=$11, igv=$12, total=$13, descuento_global=$14, forma_pago=$15, tipo_cambio=$16,
-			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20
+			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20, neto_pendiente=$21, total_con_percepcion=$22
 			WHERE id=$1`, id, body, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
-			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, t.DescuentoGlobal, c.FormaPago, tc, c.TipoOperacion(), det, ret, per); err != nil {
+			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, t.DescuentoGlobal, c.FormaPago, tc, c.TipoOperacion(), det, ret, per, t.NetoPendiente, t.TotalConPercepcion); err != nil {
 			return fmt.Errorf("actualizar comprobante: %w", err)
 		}
 		if err := guardarDetalle(ctx, tx, id, c, t); err != nil {

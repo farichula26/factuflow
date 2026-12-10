@@ -65,7 +65,7 @@ func (r *Repo) inTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 
 func insertIntento(ctx context.Context, tx pgx.Tx, id string, in Intento, bodyPrevio []byte) error {
 	_, err := tx.Exec(ctx, `INSERT INTO intentos (comprobante_id, op, nivel, resultado, http_status, error, duracion_ms, body_previo)
-		VALUES ($1,$2,NULLIF($3,'')::int,NULLIF($4,''),NULLIF($5,0),NULLIF($6,''),NULLIF($7,0),$8)`,
+		VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,0),NULLIF($6,''),NULLIF($7,0),$8)`,
 		id, in.Op, in.Nivel, in.Resultado, in.HTTPStatus, in.Error, in.DuracionMs, bodyPrevio)
 	if err != nil {
 		return fmt.Errorf("insertar intento: %w", err)

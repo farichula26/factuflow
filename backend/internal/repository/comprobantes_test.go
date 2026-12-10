@@ -39,7 +39,7 @@ func muestra() (domain.Comprobante, domain.Totales) {
 	}
 	t := domain.Totales{
 		Lineas:  []domain.Linea{{Item: it, ValorVenta: d("200"), IGV: d("36"), PrecioUnitario: d("118"), Total: d("236")}},
-		Gravada: d("200"), IGV: d("36"), Total: d("236"), Detraccion: d("28"),
+		Gravada: d("200"), IGV: d("36"), Total: d("236"), Detraccion: d("28"), NetoPendiente: d("208"), TotalConPercepcion: d("236"),
 	}
 	return c, t
 }
@@ -154,7 +154,7 @@ func TestCrearYObtenerRoundTrip(t *testing.T) {
 	if len(g.Cuotas) != 1 || !g.Cuotas[0].Monto.Equal(d("236")) || !g.Cuotas[0].Vencimiento.Equal(c.Cuotas[0].Vencimiento) {
 		t.Fatalf("cuotas = %+v", g.Cuotas)
 	}
-	if g.Detraccion == nil || g.Detraccion.Codigo != "037" || !g.Detraccion.Porcentaje.Equal(d("12")) || !gt.Detraccion.Equal(d("28")) {
+	if g.Detraccion == nil || g.Detraccion.Codigo != "037" || !g.Detraccion.Porcentaje.Equal(d("12")) || !gt.Detraccion.Equal(d("28")) || !gt.NetoPendiente.Equal(d("208")) || !gt.TotalConPercepcion.Equal(d("236")) {
 		t.Fatalf("detraccion = %+v / %s", g.Detraccion, gt.Detraccion)
 	}
 	if !gt.Total.Equal(d("236")) || !gt.IGV.Equal(d("36")) || !gt.Gravada.Equal(d("200")) || len(gt.Lineas) != 1 || !gt.Lineas[0].ValorVenta.Equal(d("200")) {
@@ -203,7 +203,7 @@ func TestEditarYReencolar(t *testing.T) {
 	if err := r.Editar(ctx, out.ID, c, tot, body, "cpe.emit", []byte(`{}`)); !errors.Is(err, domain.ErrEstadoInvalido) {
 		t.Fatalf("editar en ENCOLADO: %v", err)
 	}
-	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, Intento{Op: "envio", Error: "x"}); err != nil {
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, Intento{Op: "envio", Nivel: "1m", Error: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Editar(ctx, out.ID, c, tot, body, "cpe.emit", []byte(`{}`)); err != nil {
@@ -218,6 +218,9 @@ func TestEditarYReencolar(t *testing.T) {
 	}
 	if n := count(t, pool, `SELECT count(*) FROM outbox`); n != 2 {
 		t.Fatalf("outbox = %d", n)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE nivel='1m'`); n != 1 {
+		t.Fatalf("nivel texto = %d", n)
 	}
 	// Reencolar desde DLQ
 	_ = r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoDLQ, Cambios{}, Intento{Op: "dlq"})
