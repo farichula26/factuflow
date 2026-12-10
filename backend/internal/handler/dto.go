@@ -148,6 +148,8 @@ type CPEResponse struct {
 	TieneCDR        bool             `json:"tiene_cdr"`
 	Totales         *TotalesDTO      `json:"totales,omitempty"`
 	Intentos        []IntentoDTO     `json:"intentos,omitempty"`
+	Faults          []string         `json:"faults,omitempty"`
+	Notas           []string         `json:"notas,omitempty"`
 }
 
 // fecha parsea "YYYY-MM-DD" como medianoche en Lima.
@@ -232,6 +234,7 @@ func (s *Server) detalle(c domain.Comprobante, t domain.Totales, intentos []repo
 	r := s.resumen(c)
 	dg, total := Monto(c.DescuentoGlobal), Monto(t.Total)
 	r.DescuentoGlobal, r.Total, r.FormaPago, r.Totales, r.Intentos = &dg, &total, c.FormaPago, totalesDTO(t), []IntentoDTO{}
+	r.Faults, r.Notas = c.Faults, c.Notas
 	for _, it := range c.Items {
 		r.Items = append(r.Items, ItemDTO{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad,
 			ValorUnitario: it.ValorUnitario, Descuento: Monto(it.Descuento), Afectacion: string(it.Afectacion)})

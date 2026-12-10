@@ -246,3 +246,24 @@ func TestMontoJSON(t *testing.T) {
 		t.Error("monto inválido aceptado")
 	}
 }
+
+func TestDetalleIncluyeFaultsYNotas(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	id := crearCPE(t, s, ck)
+	rec := do(t, s, http.MethodGet, "/api/cpe/"+id, "", ck)
+	if strings.Contains(rec.Body.String(), `"faults"`) || strings.Contains(rec.Body.String(), `"notas"`) {
+		t.Errorf("sin faults/notas deben omitirse: %s", rec.Body)
+	}
+	set := repository.Cambios{Faults: []byte(`["2017: RUC no habilitado"]`), Notas: []byte(`["nota 1","nota 2"]`)}
+	if err := s.Repo.Transicionar(context.Background(), id, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, set,
+		repository.Intento{Op: "send", Resultado: "rechazado"}); err != nil {
+		t.Fatal(err)
+	}
+	rec = do(t, s, http.MethodGet, "/api/cpe/"+id, "", ck)
+	var det struct{ Faults, Notas []string }
+	decode(t, rec, &det)
+	if rec.Code != 200 || len(det.Faults) != 1 || det.Faults[0] != "2017: RUC no habilitado" || len(det.Notas) != 2 || det.Notas[1] != "nota 2" {
+		t.Errorf("detalle: %d %s", rec.Code, rec.Body)
+	}
+}

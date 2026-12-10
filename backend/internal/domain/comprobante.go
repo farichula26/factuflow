@@ -92,6 +92,7 @@ type Comprobante struct {
 
 	ProviderDocumentID, XMLURL, CDRURL string
 	Version                            int
+	Faults, Notas                      []string // respuesta de APISUNAT/SUNAT; nil si no hay
 }
 
 // FileName devuelve RUC-TT-SSSS-NNNNNNNN.
