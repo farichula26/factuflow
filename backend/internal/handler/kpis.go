@@ -3,13 +3,11 @@ package handler
 import (
 	"net/http"
 	"time"
-
-	"github.com/shopspring/decimal"
 )
 
 type diaDTO struct {
-	Fecha string          `json:"fecha"`
-	Total decimal.Decimal `json:"total"` // en PEN (USD convertido con el tipo de cambio del CPE)
+	Fecha string `json:"fecha"`
+	Total Monto  `json:"total"` // en PEN (USD convertido con el tipo de cambio del CPE)
 }
 
 // kpis: GET /api/kpis?desde&hasta (por defecto, el mes en curso en Lima). Totales y por_dia cuentan solo ACEPTADO.
@@ -36,10 +34,10 @@ func (s *Server) kpis(w http.ResponseWriter, r *http.Request) {
 	}
 	dias := make([]diaDTO, len(k.PorDia))
 	for i, d := range k.PorDia {
-		dias[i] = diaDTO{d.Fecha.Format(time.DateOnly), d.Total}
+		dias[i] = diaDTO{d.Fecha.Format(time.DateOnly), Monto(d.Total)}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"por_estado": k.PorEstado, "total_emitido_pen": k.TotalPEN, "total_emitido_usd": k.TotalUSD,
+		"por_estado": k.PorEstado, "total_emitido_pen": Monto(k.TotalPEN), "total_emitido_usd": Monto(k.TotalUSD),
 		"cantidad": k.Cantidad, "por_dia": dias,
 	})
 }

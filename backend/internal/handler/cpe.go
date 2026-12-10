@@ -163,7 +163,9 @@ func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]CPEResponse, len(cs))
 	for i, c := range cs {
-		items[i] = s.resumen(c)
+		items[i] = s.resumen(c.Comprobante)
+		total := Monto(c.Total)
+		items[i].Total = &total
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 }

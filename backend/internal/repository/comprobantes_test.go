@@ -172,6 +172,9 @@ func TestCrearYObtenerRoundTrip(t *testing.T) {
 	if ls, n, err := r.Listar(ctx, Filtro{Estado: "ENCOLADO", Cliente: "acme"}); err != nil || n != 1 || len(ls) != 1 {
 		t.Fatalf("listar = %v %d %v", ls, n, err)
 	}
+	if ls, _, _ := r.Listar(ctx, Filtro{Estado: "ENCOLADO"}); len(ls) != 1 || !ls[0].Total.Equal(tot.Total) || ls[0].Moneda != "PEN" || ls[0].FechaEmision.IsZero() {
+		t.Errorf("listar sin total/moneda/fecha: %+v", ls)
+	}
 }
 
 func TestTransicionarEstadoInvalido(t *testing.T) {

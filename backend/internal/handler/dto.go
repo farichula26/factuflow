@@ -10,8 +10,19 @@ import (
 	"github.com/farid/factuflow/internal/repository"
 )
 
-// Montos: decimal.Decimal viaja como string JSON ("295.00"); también acepta número al leer.
-// Fechas: "YYYY-MM-DD" en hora de Lima.
+// Fechas: "YYYY-MM-DD" en hora de Lima. Cantidades, porcentajes y valor_unitario (hasta 6 decimales)
+// viajan como decimal.Decimal en string sin ceros sobrantes; los montos, como Monto.
+
+// Monto es dinero en JSON: escribe un string con 2 decimales ("295.00"); lee string o número.
+type Monto decimal.Decimal
+
+func (m Monto) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + decimal.Decimal(m).StringFixed(2) + `"`), nil
+}
+
+func (m *Monto) UnmarshalJSON(b []byte) error { return (*decimal.Decimal)(m).UnmarshalJSON(b) }
+
+func (m Monto) dec() decimal.Decimal { return decimal.Decimal(m) }
 
 type ClienteDTO struct {
 	TipoDoc   string `json:"tipo_doc"`
@@ -26,14 +37,14 @@ type ItemDTO struct {
 	Unidad        string          `json:"unidad"`
 	Cantidad      decimal.Decimal `json:"cantidad"`
 	ValorUnitario decimal.Decimal `json:"valor_unitario"`
-	Descuento     decimal.Decimal `json:"descuento"`
+	Descuento     Monto           `json:"descuento"`
 	Afectacion    string          `json:"afectacion"`
 }
 
 type CuotaDTO struct {
-	Numero      int             `json:"numero"`
-	Monto       decimal.Decimal `json:"monto"`
-	Vencimiento string          `json:"vencimiento"`
+	Numero      int    `json:"numero"`
+	Monto       Monto  `json:"monto"`
+	Vencimiento string `json:"vencimiento"`
 }
 
 type DetraccionDTO struct {
@@ -69,7 +80,7 @@ type CPERequest struct {
 	TipoCambio      decimal.Decimal `json:"tipo_cambio"`
 	Cliente         ClienteDTO      `json:"cliente"`
 	Items           []ItemDTO       `json:"items"`
-	DescuentoGlobal decimal.Decimal `json:"descuento_global"`
+	DescuentoGlobal Monto           `json:"descuento_global"`
 	FormaPago       string          `json:"forma_pago"`
 	Cuotas          []CuotaDTO      `json:"cuotas"`
 	Detraccion      *DetraccionDTO  `json:"detraccion"`
@@ -79,25 +90,25 @@ type CPERequest struct {
 }
 
 type LineaDTO struct {
-	ValorVenta     decimal.Decimal `json:"valor_venta"`
-	IGV            decimal.Decimal `json:"igv"`
-	PrecioUnitario decimal.Decimal `json:"precio_unitario"`
-	Total          decimal.Decimal `json:"total"`
+	ValorVenta     Monto `json:"valor_venta"`
+	IGV            Monto `json:"igv"`
+	PrecioUnitario Monto `json:"precio_unitario"`
+	Total          Monto `json:"total"`
 }
 
 type TotalesDTO struct {
-	Gravada            decimal.Decimal `json:"gravada"`
-	Exonerada          decimal.Decimal `json:"exonerada"`
-	Inafecta           decimal.Decimal `json:"inafecta"`
-	DescuentoGlobal    decimal.Decimal `json:"descuento_global"`
-	IGV                decimal.Decimal `json:"igv"`
-	Total              decimal.Decimal `json:"total"`
-	Detraccion         decimal.Decimal `json:"detraccion"`
-	Retencion          decimal.Decimal `json:"retencion"`
-	Percepcion         decimal.Decimal `json:"percepcion"`
-	TotalConPercepcion decimal.Decimal `json:"total_con_percepcion"`
-	NetoPendiente      decimal.Decimal `json:"neto_pendiente"`
-	Lineas             []LineaDTO      `json:"lineas"`
+	Gravada            Monto      `json:"gravada"`
+	Exonerada          Monto      `json:"exonerada"`
+	Inafecta           Monto      `json:"inafecta"`
+	DescuentoGlobal    Monto      `json:"descuento_global"`
+	IGV                Monto      `json:"igv"`
+	Total              Monto      `json:"total"`
+	Detraccion         Monto      `json:"detraccion"`
+	Retencion          Monto      `json:"retencion"`
+	Percepcion         Monto      `json:"percepcion"`
+	TotalConPercepcion Monto      `json:"total_con_percepcion"`
+	NetoPendiente      Monto      `json:"neto_pendiente"`
+	Lineas             []LineaDTO `json:"lineas"`
 }
 
 type IntentoDTO struct {
@@ -124,7 +135,8 @@ type CPEResponse struct {
 	Estado          string           `json:"estado"`
 	Version         int              `json:"version"`
 	Items           []ItemDTO        `json:"items,omitempty"`
-	DescuentoGlobal *decimal.Decimal `json:"descuento_global,omitempty"`
+	DescuentoGlobal *Monto           `json:"descuento_global,omitempty"`
+	Total           *Monto           `json:"total,omitempty"`
 	FormaPago       string           `json:"forma_pago,omitempty"`
 	Cuotas          []CuotaDTO       `json:"cuotas,omitempty"`
 	Detraccion      *DetraccionDTO   `json:"detraccion,omitempty"`
@@ -156,7 +168,7 @@ func (q CPERequest) comprobante() (domain.Comprobante, error) {
 	c := domain.Comprobante{
 		Tipo: domain.TipoComprobante(q.Tipo), Serie: q.Serie, Moneda: q.Moneda, TipoCambio: q.TipoCambio,
 		Cliente:         domain.Cliente{TipoDoc: q.Cliente.TipoDoc, NumDoc: q.Cliente.NumDoc, Nombre: q.Cliente.Nombre, Email: q.Cliente.Email, Direccion: q.Cliente.Direccion},
-		DescuentoGlobal: q.DescuentoGlobal, FormaPago: q.FormaPago, FechaEmision: hoy(),
+		DescuentoGlobal: q.DescuentoGlobal.dec(), FormaPago: q.FormaPago, FechaEmision: hoy(),
 	}
 	if q.FechaEmision != "" {
 		f, err := fecha("fecha_emision", q.FechaEmision)
@@ -167,14 +179,14 @@ func (q CPERequest) comprobante() (domain.Comprobante, error) {
 	}
 	for _, it := range q.Items {
 		c.Items = append(c.Items, domain.Item{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad,
-			ValorUnitario: it.ValorUnitario, Descuento: it.Descuento, Afectacion: domain.Afectacion(it.Afectacion)})
+			ValorUnitario: it.ValorUnitario, Descuento: it.Descuento.dec(), Afectacion: domain.Afectacion(it.Afectacion)})
 	}
 	for i, cu := range q.Cuotas {
 		v, err := fecha(fmt.Sprintf("cuotas[%d].vencimiento", i), cu.Vencimiento)
 		if err != nil {
 			return c, err
 		}
-		c.Cuotas = append(c.Cuotas, domain.Cuota{Numero: cu.Numero, Monto: cu.Monto, Vencimiento: v})
+		c.Cuotas = append(c.Cuotas, domain.Cuota{Numero: cu.Numero, Monto: cu.Monto.dec(), Vencimiento: v})
 	}
 	if d := q.Detraccion; d != nil {
 		c.Detraccion = &domain.Detraccion{Codigo: d.Codigo, Porcentaje: d.Porcentaje, CuentaBN: d.CuentaBN, MedioPago: d.MedioPago}
@@ -193,11 +205,12 @@ func (q CPERequest) comprobante() (domain.Comprobante, error) {
 }
 
 func totalesDTO(t domain.Totales) *TotalesDTO {
-	out := &TotalesDTO{Gravada: t.Gravada, Exonerada: t.Exonerada, Inafecta: t.Inafecta, DescuentoGlobal: t.DescuentoGlobal,
-		IGV: t.IGV, Total: t.Total, Detraccion: t.Detraccion, Retencion: t.Retencion, Percepcion: t.Percepcion,
-		TotalConPercepcion: t.TotalConPercepcion, NetoPendiente: t.NetoPendiente, Lineas: []LineaDTO{}}
+	out := &TotalesDTO{Gravada: Monto(t.Gravada), Exonerada: Monto(t.Exonerada), Inafecta: Monto(t.Inafecta),
+		DescuentoGlobal: Monto(t.DescuentoGlobal), IGV: Monto(t.IGV), Total: Monto(t.Total), Detraccion: Monto(t.Detraccion),
+		Retencion: Monto(t.Retencion), Percepcion: Monto(t.Percepcion), TotalConPercepcion: Monto(t.TotalConPercepcion),
+		NetoPendiente: Monto(t.NetoPendiente), Lineas: []LineaDTO{}}
 	for _, l := range t.Lineas {
-		out.Lineas = append(out.Lineas, LineaDTO{ValorVenta: l.ValorVenta, IGV: l.IGV, PrecioUnitario: l.PrecioUnitario, Total: l.Total})
+		out.Lineas = append(out.Lineas, LineaDTO{ValorVenta: Monto(l.ValorVenta), IGV: Monto(l.IGV), PrecioUnitario: Monto(l.PrecioUnitario), Total: Monto(l.Total)})
 	}
 	return out
 }
@@ -217,13 +230,14 @@ func (s *Server) resumen(c domain.Comprobante) CPEResponse {
 
 func (s *Server) detalle(c domain.Comprobante, t domain.Totales, intentos []repository.Intento) CPEResponse {
 	r := s.resumen(c)
-	r.DescuentoGlobal, r.FormaPago, r.Totales, r.Intentos = &c.DescuentoGlobal, c.FormaPago, totalesDTO(t), []IntentoDTO{}
+	dg, total := Monto(c.DescuentoGlobal), Monto(t.Total)
+	r.DescuentoGlobal, r.Total, r.FormaPago, r.Totales, r.Intentos = &dg, &total, c.FormaPago, totalesDTO(t), []IntentoDTO{}
 	for _, it := range c.Items {
 		r.Items = append(r.Items, ItemDTO{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad,
-			ValorUnitario: it.ValorUnitario, Descuento: it.Descuento, Afectacion: string(it.Afectacion)})
+			ValorUnitario: it.ValorUnitario, Descuento: Monto(it.Descuento), Afectacion: string(it.Afectacion)})
 	}
 	for _, q := range c.Cuotas {
-		r.Cuotas = append(r.Cuotas, CuotaDTO{Numero: q.Numero, Monto: q.Monto, Vencimiento: q.Vencimiento.Format(time.DateOnly)})
+		r.Cuotas = append(r.Cuotas, CuotaDTO{Numero: q.Numero, Monto: Monto(q.Monto), Vencimiento: q.Vencimiento.Format(time.DateOnly)})
 	}
 	if d := c.Detraccion; d != nil {
 		r.Detraccion = &DetraccionDTO{Codigo: d.Codigo, Porcentaje: d.Porcentaje, CuentaBN: d.CuentaBN, MedioPago: d.MedioPago}

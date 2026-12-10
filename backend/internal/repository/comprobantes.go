@@ -234,8 +234,14 @@ func (r *Repo) DocumentBody(ctx context.Context, id string) (string, []byte, err
 	return fn, body, nil
 }
 
+// Resumen es una fila del listado: el comprobante sin ítems más su total.
+type Resumen struct {
+	domain.Comprobante
+	Total decimal.Decimal
+}
+
 // Listar devuelve la página pedida (sin ítems) y el total que cumple el filtro.
-func (r *Repo) Listar(ctx context.Context, f Filtro) ([]domain.Comprobante, int, error) {
+func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	var where []string
 	var args []any
 	add := func(cond string, v any) {
@@ -273,16 +279,16 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]domain.Comprobante, int,
 	}
 	args = append(args, f.Limit, f.Offset)
 	rows, err := r.Pool.Query(ctx, fmt.Sprintf(`SELECT id::text, tipo, serie, correlativo, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc,
-		cliente_nombre, estado, version FROM comprobantes%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
+		cliente_nombre, estado, version, total FROM comprobantes%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listar comprobantes: %w", err)
 	}
 	defer rows.Close()
-	var out []domain.Comprobante
+	var out []Resumen
 	for rows.Next() {
-		var c domain.Comprobante
+		var c Resumen
 		var tipo, estado string
-		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version); err != nil {
+		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version, &c.Total); err != nil {
 			return nil, 0, fmt.Errorf("leer comprobante: %w", err)
 		}
 		c.Tipo, c.Estado = domain.TipoComprobante(tipo), domain.Estado(estado)

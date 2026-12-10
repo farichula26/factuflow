@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -26,7 +27,7 @@ func TestCrearCPE202(t *testing.T) {
 	if out["estado"] != "ENCOLADO" || out["file_name"] != "20123456789-01-F001-00000001" || out["id"] == "" {
 		t.Errorf("respuesta = %v", out)
 	}
-	if tot, _ := out["totales"].(map[string]any); tot["total"] != "295" || tot["igv"] != "45" {
+	if tot, _ := out["totales"].(map[string]any); tot["total"] != "295.00" || tot["igv"] != "45.00" || tot["gravada"] != "250.00" || tot["detraccion"] != "0.00" {
 		t.Errorf("totales = %v", out["totales"])
 	}
 	var n int
@@ -112,7 +113,8 @@ func TestFlujoCPE(t *testing.T) {
 		Total int
 	}
 	decode(t, rec, &lista)
-	if rec.Code != 200 || lista.Total != 1 || len(lista.Items) != 1 || lista.Items[0]["id"] != id {
+	if rec.Code != 200 || lista.Total != 1 || len(lista.Items) != 1 || lista.Items[0]["id"] != id ||
+		lista.Items[0]["total"] != "295.00" || lista.Items[0]["moneda"] != "PEN" || lista.Items[0]["fecha_emision"] != "2026-12-09" {
 		t.Errorf("listar: %d %s", rec.Code, rec.Body)
 	}
 	if rec := do(t, s, http.MethodGet, "/api/cpe?desde=ayer", "", ck); rec.Code != http.StatusUnprocessableEntity {
@@ -125,7 +127,7 @@ func TestFlujoCPE(t *testing.T) {
 	if rec.Code != 200 || det["fecha_emision"] != "2026-12-09" || det["totales"] == nil || det["intentos"] == nil {
 		t.Errorf("detalle: %d %s", rec.Code, rec.Body)
 	}
-	if it := det["items"].([]any)[0].(map[string]any); it["valor_unitario"] != "125" {
+	if it := det["items"].([]any)[0].(map[string]any); it["valor_unitario"] != "125" || it["descuento"] != "0.00" {
 		t.Errorf("ítem = %v", it)
 	}
 
@@ -228,5 +230,19 @@ func TestXMLProxyRechazaHostAjeno(t *testing.T) {
 		if rec := do(t, s, http.MethodGet, "/api/cpe/"+id+"/cdr", "", ck); rec.Code != http.StatusConflict {
 			t.Errorf("cdr sin url: %d", rec.Code)
 		}
+	}
+}
+
+func TestMontoJSON(t *testing.T) {
+	var v struct{ A, B, C Monto }
+	if err := json.Unmarshal([]byte(`{"A":"10.5","B":3,"C":null}`), &v); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(v)
+	if string(b) != `{"A":"10.50","B":"3.00","C":"0.00"}` {
+		t.Errorf("monto = %s", b)
+	}
+	if err := json.Unmarshal([]byte(`{"A":"diez"}`), &v); err == nil {
+		t.Error("monto inválido aceptado")
 	}
 }
