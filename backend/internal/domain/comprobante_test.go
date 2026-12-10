@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,44 +36,91 @@ func TestValidarEstructura(t *testing.T) {
 		name    string
 		mut     func(*Comprobante)
 		wantErr bool
+		kw      string // palabra que debe aparecer en el mensaje de error
 	}{
-		{"factura valida", func(c *Comprobante) {}, false},
-		{"factura serie B", func(c *Comprobante) { c.Serie = "B001" }, true},
-		{"boleta serie F", func(c *Comprobante) { c.Tipo = TipoBoleta; c.Cliente = Cliente{TipoDoc: "0"} }, true},
-		{"boleta valida", func(c *Comprobante) { c.Tipo = TipoBoleta; c.Serie = "B001"; c.Cliente = Cliente{TipoDoc: "0"} }, false},
-		{"NC sin referencia", func(c *Comprobante) { c.Tipo = TipoNotaCredito }, true},
-		{"NC valida", ncF, false},
+		{"factura valida", func(c *Comprobante) {}, false, ""},
+		{"factura serie B", func(c *Comprobante) { c.Serie = "B001" }, true, ""},
+		{"boleta serie F", func(c *Comprobante) { c.Tipo = TipoBoleta; c.Cliente = Cliente{TipoDoc: "0"} }, true, ""},
+		{"boleta valida", func(c *Comprobante) { c.Tipo = TipoBoleta; c.Serie = "B001"; c.Cliente = Cliente{TipoDoc: "0"} }, false, ""},
+		{"NC sin referencia", func(c *Comprobante) { c.Tipo = TipoNotaCredito }, true, ""},
+		{"NC valida", ncF, false, ""},
 		{"retencion con detraccion", func(c *Comprobante) {
 			c.Retencion, c.Detraccion = &Retencion{Porcentaje: decimal.NewFromInt(3)}, &Detraccion{Codigo: "037"}
-		}, true},
+		}, true, ""},
 		{"retencion con percepcion", func(c *Comprobante) {
 			c.Retencion, c.Percepcion = &Retencion{Porcentaje: decimal.NewFromInt(3)}, &Percepcion{Codigo: "51"}
-		}, true},
+		}, true, ""},
 		{"percepcion en USD", func(c *Comprobante) {
 			c.Moneda, c.TipoCambio, c.Percepcion = "USD", decimal.NewFromInt(4), &Percepcion{Codigo: "51"}
-		}, true},
-		{"NC motivo 99", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "99" }, true},
-		{"NC sobre F con serie B", func(c *Comprobante) { ncF(c); c.Serie = "B001" }, true},
-		{"ND motivo de NC", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "05" }, true},
-		{"ND valida", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "01" }, false},
-		{"factura cliente DNI", func(c *Comprobante) { c.Cliente.TipoDoc = "1" }, true},
+		}, true, ""},
+		{"NC motivo 99", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "99" }, true, ""},
+		{"NC sobre F con serie B", func(c *Comprobante) { ncF(c); c.Serie = "B001" }, true, ""},
+		{"ND motivo de NC", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "05" }, true, ""},
+		{"ND valida", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "01" }, false, ""},
+		{"factura cliente DNI", func(c *Comprobante) { c.Cliente.TipoDoc = "1" }, true, ""},
 		{"detraccion en boleta", func(c *Comprobante) {
 			c.Tipo = TipoBoleta
 			c.Serie = "B001"
 			c.Cliente = Cliente{TipoDoc: "0"}
 			c.Detraccion = &Detraccion{Codigo: "037"}
-		}, true},
+		}, true, ""},
 		{"detraccion y percepcion", func(c *Comprobante) {
 			c.Detraccion = &Detraccion{Codigo: "037"}
 			c.Percepcion = &Percepcion{Codigo: "51"}
-		}, true},
-		{"USD sin tipo de cambio", func(c *Comprobante) { c.Moneda = "USD" }, true},
-		{"USD con tipo de cambio", func(c *Comprobante) { c.Moneda = "USD"; c.TipoCambio = decimal.RequireFromString("3.75") }, false},
-		{"contado con cuotas", func(c *Comprobante) { c.Cuotas = cuota }, true},
-		{"credito sin cuotas", func(c *Comprobante) { c.FormaPago = "Credito" }, true},
-		{"credito con cuotas", func(c *Comprobante) { c.FormaPago = "Credito"; c.Cuotas = cuota }, false},
-		{"cantidad cero", func(c *Comprobante) { c.Items[0].Cantidad = decimal.Zero }, true},
-		{"sin items", func(c *Comprobante) { c.Items = nil }, true},
+		}, true, ""},
+		{"USD sin tipo de cambio", func(c *Comprobante) { c.Moneda = "USD" }, true, ""},
+		{"USD con tipo de cambio", func(c *Comprobante) { c.Moneda = "USD"; c.TipoCambio = decimal.RequireFromString("3.75") }, false, ""},
+		{"contado con cuotas", func(c *Comprobante) { c.Cuotas = cuota }, true, ""},
+		{"credito sin cuotas", func(c *Comprobante) { c.FormaPago = "Credito" }, true, ""},
+		{"credito con cuotas", func(c *Comprobante) { c.FormaPago = "Credito"; c.Cuotas = cuota }, false, ""},
+		{"cantidad cero", func(c *Comprobante) { c.Items[0].Cantidad = decimal.Zero }, true, ""},
+		{"sin items", func(c *Comprobante) { c.Items = nil }, true, ""},
+		{"NC motivo 11 sin soporte", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "11" }, true, "aún no soportado"},
+		{"NC motivo 12 sin soporte", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "12" }, true, "aún no soportado"},
+		{"NC motivo 13 sin soporte", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "13" }, true, "motivo 13 aún no soportado"},
+		{"NC motivo 10 valido", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "10" }, false, ""},
+		{"ND motivo 11 sin soporte", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "11" }, true, "aún no soportado"},
+		{"ND motivo 03 valido", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "03" }, false, ""},
+		{"detraccion valida", func(c *Comprobante) {
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
+		}, false, ""},
+		{"detraccion codigo invalido", func(c *Comprobante) {
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
+			c.Detraccion.Codigo = "37"
+		}, true, "código de detracción"},
+		{"detraccion sin cuenta BN", func(c *Comprobante) {
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
+			c.Detraccion.CuentaBN = " "
+		}, true, "Banco de la Nación"},
+		{"detraccion porcentaje cero", func(c *Comprobante) {
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
+			c.Detraccion.Porcentaje = decimal.Zero
+		}, true, "porcentaje de detracción"},
+		{"percepcion valida", func(c *Comprobante) { c.Percepcion = &Percepcion{Codigo: "51", Porcentaje: decimal.NewFromInt(2)} }, false, ""},
+		{"percepcion codigo invalido", func(c *Comprobante) {
+			c.Percepcion = &Percepcion{Codigo: "51", Porcentaje: decimal.NewFromInt(2)}
+			c.Percepcion.Codigo = "50"
+		}, true, "código de percepción"},
+		{"percepcion porcentaje cero", func(c *Comprobante) {
+			c.Percepcion = &Percepcion{Codigo: "51", Porcentaje: decimal.NewFromInt(2)}
+			c.Percepcion.Porcentaje = decimal.Zero
+		}, true, "porcentaje de percepción"},
+		{"retencion porcentaje cero", func(c *Comprobante) { c.Retencion = &Retencion{} }, true, "porcentaje de retención"},
+		{"retencion en USD", func(c *Comprobante) {
+			c.Moneda, c.TipoCambio, c.Retencion = "USD", decimal.NewFromInt(4), &Retencion{Porcentaje: decimal.NewFromInt(3)}
+		}, true, "retención solo se soporta en PEN"},
+		{"NC con detraccion", func(c *Comprobante) {
+			ncF(c)
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
+		}, true, "la nota no admite"},
+		{"ND con retencion", func(c *Comprobante) {
+			ncF(c)
+			c.Tipo, c.Referencia.MotivoCodigo, c.Retencion = TipoNotaDebito, "02", &Retencion{Porcentaje: decimal.NewFromInt(3)}
+		}, true, "la nota no admite"},
+		{"NC con percepcion", func(c *Comprobante) {
+			ncF(c)
+			c.Percepcion = &Percepcion{Codigo: "51", Porcentaje: decimal.NewFromInt(2)}
+		}, true, "la nota no admite"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,6 +129,9 @@ func TestValidarEstructura(t *testing.T) {
 			err := c.ValidarEstructura()
 			if tt.wantErr && !errors.Is(err, ErrValidacion) {
 				t.Fatalf("want ErrValidacion, got %v", err)
+			}
+			if tt.wantErr && !strings.Contains(err.Error(), tt.kw) {
+				t.Fatalf("mensaje %q no contiene %q", err, tt.kw)
 			}
 			if !tt.wantErr && err != nil {
 				t.Fatalf("unexpected: %v", err)

@@ -93,7 +93,7 @@ func TestCalcular(t *testing.T) {
 func TestValidar(t *testing.T) {
 	g := AfectacionGravado
 	fecha := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-	det := &Detraccion{Codigo: "037", Porcentaje: d("12")}
+	det := &Detraccion{Codigo: "037", Porcentaje: d("12"), CuentaBN: "00-000-000000"}
 	cuotas := func(a, b string, da, db int) []Cuota {
 		return []Cuota{{1, d(a), fecha.AddDate(0, 0, da)}, {2, d(b), fecha.AddDate(0, 0, db)}}
 	}

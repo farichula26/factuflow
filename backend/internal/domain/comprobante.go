@@ -137,6 +137,10 @@ func (c Comprobante) ValidarEstructura() error {
 		if _, ok := motivos[c.Referencia.MotivoCodigo]; !ok {
 			return errVal("motivo %q inválido para la nota", c.Referencia.MotivoCodigo)
 		}
+		// shortcut: motivos NC 11/12/13 y ND 11 sin soporte, agregar con fixture ACEPTADO cuando se necesiten
+		if m := c.Referencia.MotivoCodigo; m == "11" || (c.Tipo == TipoNotaCredito && (m == "12" || m == "13")) {
+			return errVal("motivo %s aún no soportado", m)
+		}
 		switch c.Referencia.Tipo {
 		case TipoFactura:
 		case TipoBoleta:
@@ -164,8 +168,37 @@ func (c Comprobante) ValidarEstructura() error {
 	if c.Percepcion != nil && c.Moneda != "PEN" {
 		return errVal("la percepción solo se soporta en PEN")
 	}
+	// shortcut: retención solo en PEN (no verificada en USD en el sandbox), soportar USD con fixture ACEPTADO cuando se necesite
+	if c.Retencion != nil && c.Moneda != "PEN" {
+		return errVal("la retención solo se soporta en PEN")
+	}
 	if c.Detraccion != nil && c.Tipo == TipoBoleta {
 		return errVal("la boleta no admite detracción")
+	}
+	if (c.Tipo == TipoNotaCredito || c.Tipo == TipoNotaDebito) && (c.Detraccion != nil || c.Retencion != nil || c.Percepcion != nil) {
+		return errVal("la nota no admite detracción, retención ni percepción")
+	}
+	if d := c.Detraccion; d != nil {
+		if _, ok := CodigosDetraccion[d.Codigo]; !ok {
+			return errVal("código de detracción %q inválido", d.Codigo)
+		}
+		if !d.Porcentaje.IsPositive() {
+			return errVal("el porcentaje de detracción debe ser mayor a 0")
+		}
+		if strings.TrimSpace(d.CuentaBN) == "" {
+			return errVal("la detracción requiere la cuenta del Banco de la Nación")
+		}
+	}
+	if p := c.Percepcion; p != nil {
+		if _, ok := CodigosPercepcion[p.Codigo]; !ok {
+			return errVal("código de percepción %q inválido", p.Codigo)
+		}
+		if !p.Porcentaje.IsPositive() {
+			return errVal("el porcentaje de percepción debe ser mayor a 0")
+		}
+	}
+	if r := c.Retencion; r != nil && !r.Porcentaje.IsPositive() {
+		return errVal("el porcentaje de retención debe ser mayor a 0")
 	}
 	if c.Moneda != "PEN" && !(c.Moneda == "USD" && c.TipoCambio.IsPositive()) {
 		return errVal("moneda %q inválida o USD sin tipo de cambio", c.Moneda)
