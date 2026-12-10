@@ -133,6 +133,10 @@ func main() {
 		c.Correlativo = 1
 	}
 	if !*dry {
+		// El mismo URL sirve DESARROLLO y PRODUCCIÓN (lo decide el token): sin esto se emitiría un CPE real.
+		if env := get("APISUNAT_ENV"); env != "DESARROLLO" {
+			log.Fatalf("APISUNAT_ENV=%q: el sandbox solo envía con APISUNAT_ENV=DESARROLLO (use -dry para ver el body)", env)
+		}
 		last, err := cl.LastNumber(ctx, string(c.Tipo), c.Serie)
 		if err != nil {
 			log.Fatalf("lastNumber: %s", redact(err.Error()))
