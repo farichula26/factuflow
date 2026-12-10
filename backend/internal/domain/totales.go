@@ -15,21 +15,21 @@ type Totales struct {
 	Detraccion                                                decimal.Decimal // en PEN, entero
 	Retencion, Percepcion                                     decimal.Decimal
 	TotalConPercepcion, NetoPendiente                         decimal.Decimal
+	TasaIGV                                                   decimal.Decimal // tasa usada en Calcular (p. ej. 0.18)
 }
 
 func pct(p decimal.Decimal) decimal.Decimal { return p.Div(decimal.NewFromInt(100)) }
 
 // Calcular computa líneas y totales. Redondeo: Round(2) (mitad hacia afuera), detracción Round(0).
 func Calcular(c Comprobante, tasaIGV decimal.Decimal) (Totales, error) {
-	var t Totales
+	t := Totales{TasaIGV: tasaIGV}
 	uno := decimal.NewFromInt(1)
 	for _, it := range c.Items {
-		l := Linea{Item: it, PrecioUnitario: it.ValorUnitario}
+		l := Linea{Item: it}
 		l.ValorVenta = it.Cantidad.Mul(it.ValorUnitario).Sub(it.Descuento).Round(2)
 		switch it.Afectacion {
 		case AfectacionGravado:
 			l.IGV = l.ValorVenta.Mul(tasaIGV).Round(2)
-			l.PrecioUnitario = it.ValorUnitario.Mul(uno.Add(tasaIGV)).Round(2)
 			t.Gravada = t.Gravada.Add(l.ValorVenta)
 		case AfectacionExonerado:
 			t.Exonerada = t.Exonerada.Add(l.ValorVenta)
@@ -37,6 +37,8 @@ func Calcular(c Comprobante, tasaIGV decimal.Decimal) (Totales, error) {
 			t.Inafecta = t.Inafecta.Add(l.ValorVenta)
 		}
 		l.Total = l.ValorVenta.Add(l.IGV)
+		// SUNAT 3270: el precio unitario (con tributos) sale del valor de venta ya descontado.
+		l.PrecioUnitario = l.Total.DivRound(it.Cantidad, 2)
 		t.Lineas = append(t.Lineas, l)
 	}
 

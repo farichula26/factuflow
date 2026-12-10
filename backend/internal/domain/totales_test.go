@@ -38,7 +38,7 @@ func TestCalcular(t *testing.T) {
 			i := it("1", "100", g)
 			i.Descuento = d("10")
 			return base(i)
-		}(), map[string]string{"L0VV": "90", "IGV": "16.2", "Total": "106.2"}},
+		}(), map[string]string{"L0VV": "90", "L0PU": "106.2", "IGV": "16.2", "Total": "106.2"}},
 		{"descuento_global", func() Comprobante {
 			c := base(it("1", "100", g))
 			c.DescuentoGlobal = d("10")
