@@ -14,6 +14,9 @@ func TestLoad(t *testing.T) {
 		"DATABASE_URL":           "postgres://x",
 		"KAFKA_BROKERS":          "a:9092,b:9092",
 		"EMISOR_RUC":             "20123456789",
+		"EMISOR_RAZON_SOCIAL":    "MI EMPRESA S.A.C.",
+		"EMISOR_DIRECCION":       "AV. PRUEBA 123",
+		"EMISOR_UBIGEO":          "150101",
 		"APISUNAT_PERSONA_ID":    "pid",
 		"APISUNAT_PERSONA_TOKEN": "tok",
 		"ADMIN_USER":             "admin",
@@ -50,6 +53,10 @@ func TestLoad(t *testing.T) {
 		{name: "RETRY_DELAYS con 2 elementos", mut: func(e map[string]string) { e["RETRY_DELAYS"] = "1s,2s" }, wantErr: "RETRY_DELAYS"},
 		{name: "EMISOR_RUC corto", mut: func(e map[string]string) { e["EMISOR_RUC"] = "1234567890" }, wantErr: "EMISOR_RUC"},
 		{name: "EMISOR_RUC no numérico", mut: func(e map[string]string) { e["EMISOR_RUC"] = "2012345678a" }, wantErr: "EMISOR_RUC"},
+		// Van al UBL del emisor: vacíos (p. ej. un .env que no se pudo hacer source) emitirían un CPE inválido.
+		{name: "falta EMISOR_RAZON_SOCIAL", mut: func(e map[string]string) { delete(e, "EMISOR_RAZON_SOCIAL") }, wantErr: "EMISOR_RAZON_SOCIAL"},
+		{name: "falta EMISOR_DIRECCION", mut: func(e map[string]string) { delete(e, "EMISOR_DIRECCION") }, wantErr: "EMISOR_DIRECCION"},
+		{name: "falta EMISOR_UBIGEO", mut: func(e map[string]string) { delete(e, "EMISOR_UBIGEO") }, wantErr: "EMISOR_UBIGEO"},
 		{name: "SESSION_SECRET corto", mut: func(e map[string]string) { e["SESSION_SECRET"] = "corto" }, wantErr: "SESSION_SECRET"},
 		{name: "SUNAT_CLIENT_ID vacío es válido", mut: func(e map[string]string) { e["SUNAT_CLIENT_ID"] = "" }},
 	}
@@ -62,7 +69,7 @@ func TestLoad(t *testing.T) {
 			if tt.mut != nil {
 				tt.mut(env)
 			}
-			for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET", "RETRY_DELAYS", "IGV_TASA", "SUNAT_CLIENT_ID"} {
+			for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET", "RETRY_DELAYS", "IGV_TASA", "SUNAT_CLIENT_ID"} {
 				t.Setenv(k, env[k]) // ausente => ""
 			}
 			c, err := Load()

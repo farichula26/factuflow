@@ -61,7 +61,7 @@ func Load() (Config, error) {
 		SunatRUC:             os.Getenv("SUNAT_RUC"),
 	}
 
-	for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET"} {
+	for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET"} {
 		if os.Getenv(k) == "" {
 			return Config{}, fmt.Errorf("falta variable requerida %s", k)
 		}
