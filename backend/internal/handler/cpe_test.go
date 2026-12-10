@@ -1,0 +1,232 @@
+package handler
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/shopspring/decimal"
+
+	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/repository"
+)
+
+func TestCrearCPE202(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	rec := do(t, s, http.MethodPost, "/api/cpe", factura, ck)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var out map[string]any
+	decode(t, rec, &out)
+	if out["estado"] != "ENCOLADO" || out["file_name"] != "20123456789-01-F001-00000001" || out["id"] == "" {
+		t.Errorf("respuesta = %v", out)
+	}
+	if tot, _ := out["totales"].(map[string]any); tot["total"] != "295" || tot["igv"] != "45" {
+		t.Errorf("totales = %v", out["totales"])
+	}
+	var n int
+	if err := s.Repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM outbox WHERE key=$1 AND topic='cpe.emit'`, out["file_name"]).Scan(&n); err != nil || n != 1 {
+		t.Errorf("outbox = %d, %v", n, err)
+	}
+}
+
+func TestCrearCPE422(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	body := strings.Replace(factura, `"forma_pago":"Contado"`, `"forma_pago":"Credito","cuotas":[{"numero":1,"monto":"100.00","vencimiento":"2027-01-09"}]`, 1)
+	rec := do(t, s, http.MethodPost, "/api/cpe", body, ck)
+	var out struct{ Error string }
+	decode(t, rec, &out)
+	if rec.Code != http.StatusUnprocessableEntity || out.Error == "" {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, s, http.MethodPost, "/api/cpe", strings.Replace(factura, "2026-12-09", "09/12/2026", 1), ck)
+	var out2 struct{ Error, Campo string }
+	decode(t, rec, &out2)
+	if rec.Code != http.StatusUnprocessableEntity || out2.Campo != "fecha_emision" {
+		t.Errorf("fecha inválida: %d %s", rec.Code, rec.Body)
+	}
+	if n := serieID(t, s, "F001").UltimoCorrelativo; n != 0 {
+		t.Errorf("correlativo consumido: %d", n)
+	}
+}
+
+func TestCrearCPESerieBloqueada(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	if err := s.Repo.BloquearSerie(context.Background(), serieID(t, s, "F001").ID, "prueba"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, s, http.MethodPost, "/api/cpe", factura, ck); rec.Code != http.StatusConflict {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if n := serieID(t, s, "F001").UltimoCorrelativo; n != 0 {
+		t.Errorf("correlativo = %d", n)
+	}
+}
+
+func TestEditarSoloEnErrorOExcepcion(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ctx := context.Background()
+	id := crearCPE(t, s, ck)
+	if err := s.Repo.Transicionar(ctx, id, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado, repository.Cambios{}, repository.Intento{Op: "poll"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, s, http.MethodPut, "/api/cpe/"+id, factura, ck); rec.Code != http.StatusConflict {
+		t.Errorf("ACEPTADO: %d %s", rec.Code, rec.Body)
+	}
+
+	id2 := crearCPE(t, s, ck)
+	if err := s.Repo.Transicionar(ctx, id2, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, repository.Cambios{}, repository.Intento{Op: "send", Error: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	boleta := strings.Replace(factura, `"tipo":"01","serie":"F001"`, `"tipo":"03","serie":"B001"`, 1)
+	if rec := do(t, s, http.MethodPut, "/api/cpe/"+id2, boleta, ck); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("cambiar tipo/serie: %d %s", rec.Code, rec.Body)
+	}
+	editada := strings.Replace(factura, `"125.00"`, `"130.00"`, 1)
+	if rec := do(t, s, http.MethodPut, "/api/cpe/"+id2, editada, ck); rec.Code != http.StatusAccepted {
+		t.Fatalf("ERROR: %d %s", rec.Code, rec.Body)
+	}
+	c, tot, err := s.Repo.Obtener(ctx, id2)
+	if err != nil || c.Estado != domain.EstadoEncolado || c.Correlativo != 2 || !tot.Total.Equal(decimal.RequireFromString("306.8")) {
+		t.Errorf("editado: %v %s %d %s", err, c.Estado, c.Correlativo, tot.Total)
+	}
+}
+
+func TestFlujoCPE(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ctx := context.Background()
+	id := crearCPE(t, s, ck)
+
+	rec := do(t, s, http.MethodGet, "/api/cpe?tipo=01&desde=2026-12-01&hasta=2026-12-31&limit=10", "", ck)
+	var lista struct {
+		Items []map[string]any
+		Total int
+	}
+	decode(t, rec, &lista)
+	if rec.Code != 200 || lista.Total != 1 || len(lista.Items) != 1 || lista.Items[0]["id"] != id {
+		t.Errorf("listar: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe?desde=ayer", "", ck); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("desde inválido: %d", rec.Code)
+	}
+
+	rec = do(t, s, http.MethodGet, "/api/cpe/"+id, "", ck)
+	var det map[string]any
+	decode(t, rec, &det)
+	if rec.Code != 200 || det["fecha_emision"] != "2026-12-09" || det["totales"] == nil || det["intentos"] == nil {
+		t.Errorf("detalle: %d %s", rec.Code, rec.Body)
+	}
+	if it := det["items"].([]any)[0].(map[string]any); it["valor_unitario"] != "125" {
+		t.Errorf("ítem = %v", it)
+	}
+
+	if rec := do(t, s, http.MethodPost, "/api/cpe/"+id+"/reenviar", "", ck); rec.Code != http.StatusConflict {
+		t.Errorf("reenviar ENCOLADO: %d", rec.Code)
+	}
+	if err := s.Repo.Transicionar(ctx, id, []domain.Estado{domain.EstadoEncolado}, domain.EstadoDLQ, repository.Cambios{}, repository.Intento{Op: "send", Error: "HTTP 503"}); err != nil {
+		t.Fatal(err)
+	}
+	rec = do(t, s, http.MethodGet, "/api/resiliencia", "", ck)
+	var res map[string]any
+	decode(t, rec, &res)
+	if rec.Code != 200 || res["kafka_ok"] != false || res["outbox_pendiente"] != float64(1) || len(res["dlq"].([]any)) != 1 {
+		t.Errorf("resiliencia: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, s, http.MethodPost, "/api/cpe/"+id+"/reenviar", "", ck); rec.Code != http.StatusAccepted {
+		t.Errorf("reenviar DLQ: %d %s", rec.Code, rec.Body)
+	}
+
+	rec = do(t, s, http.MethodGet, "/api/kpis?desde=2026-12-01&hasta=2026-12-31", "", ck)
+	var k map[string]any
+	decode(t, rec, &k)
+	if rec.Code != 200 || k["por_estado"].(map[string]any)["ENCOLADO"] != float64(1) {
+		t.Errorf("kpis: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestCPEIdNoUUID404(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	for _, p := range []string{"/api/cpe/no-es-uuid", "/api/cpe/00000000-0000-0000-0000-000000000000"} {
+		if rec := do(t, s, http.MethodGet, p, "", ck); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %s", p, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestPDFFormatoInvalido422(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	id := crearCPE(t, s, ck)
+	if rec := do(t, s, http.MethodGet, "/api/cpe/"+id+"/pdf?formato=A3", "", ck); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("formato A3: %d", rec.Code)
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe/"+id+"/pdf", "", ck); rec.Code != http.StatusConflict {
+		t.Errorf("sin documento: %d", rec.Code)
+	}
+	doc := "mock-1"
+	if err := s.Repo.Transicionar(context.Background(), id, []domain.Estado{domain.EstadoEncolado}, domain.EstadoPendiente,
+		repository.Cambios{ProviderDocumentID: &doc}, repository.Intento{Op: "send"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := do(t, s, http.MethodGet, "/api/cpe/"+id+"/pdf?formato=ticket80mm", "", ck)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/pdf" || rec.Body.String() != "%PDF-mock" ||
+		rec.Header().Get("Content-Disposition") != `inline; filename="20123456789-01-F001-00000001.pdf"` {
+		t.Errorf("pdf: %d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestXMLProxyRechazaHostAjeno(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	var salientes atomic.Int32
+	s.HTTP.Transport = rtFunc(func(r *http.Request) (*http.Response, error) {
+		salientes.Add(1)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("<xml/>")), Request: r}, nil
+	})
+	casos := []struct {
+		url    string
+		code   int
+		salida bool
+	}{
+		{"https://evil.example.com/a.xml", http.StatusBadGateway, false},
+		{"https://evilapisunat.com/a.xml", http.StatusBadGateway, false},
+		{"http://storage.apisunat.com/a.xml", http.StatusBadGateway, false},
+		{"https://169.254.169.254/a.xml", http.StatusBadGateway, false},
+		{"https://storage.apisunat.com/docs/a.xml", http.StatusOK, true},
+		{"https://back.apisunat.com/a.xml", http.StatusOK, true},
+	}
+	for _, c := range casos {
+		id := crearCPE(t, s, ck)
+		u := c.url
+		if err := s.Repo.Transicionar(context.Background(), id, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado,
+			repository.Cambios{XMLURL: &u}, repository.Intento{Op: "poll"}); err != nil {
+			t.Fatal(err)
+		}
+		antes := salientes.Load()
+		rec := do(t, s, http.MethodGet, "/api/cpe/"+id+"/xml", "", ck)
+		if rec.Code != c.code || (salientes.Load() > antes) != c.salida {
+			t.Errorf("%s: %d salida=%v", c.url, rec.Code, salientes.Load() > antes)
+		}
+		if c.code == 200 && (rec.Body.String() != "<xml/>" || rec.Header().Get("Content-Type") != "application/octet-stream" ||
+			!strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment")) {
+			t.Errorf("%s: %v %q", c.url, rec.Header(), rec.Body)
+		}
+		if rec := do(t, s, http.MethodGet, "/api/cpe/"+id+"/cdr", "", ck); rec.Code != http.StatusConflict {
+			t.Errorf("cdr sin url: %d", rec.Code)
+		}
+	}
+}

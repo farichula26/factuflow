@@ -1,0 +1,308 @@
+package handler
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/farid/factuflow/internal/config"
+	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/kafka"
+	"github.com/farid/factuflow/internal/provider/mock"
+	"github.com/farid/factuflow/internal/repository"
+)
+
+// testRepo devuelve un Repo sobre un schema aleatorio ya migrado, con las series F001 y B001.
+
+func testRepo(t *testing.T) *repository.Repo {
+	t.Helper()
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL no definida")
+	}
+	ctx := context.Background()
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	schema := "t_" + hex.EncodeToString(b)
+	admin, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, "SET search_path TO "+schema+", public")
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+		_, _ = admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		admin.Close()
+	})
+	if err := repository.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	r := &repository.Repo{Pool: pool}
+	for _, s := range []struct {
+		t domain.TipoComprobante
+		s string
+	}{{domain.TipoFactura, "F001"}, {domain.TipoBoleta, "B001"}} {
+		if err := r.UpsertSerie(ctx, s.t, s.s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+func nuevoServer(t *testing.T) (*Server, *mock.Mock) {
+	t.Helper()
+	hash, err := bcrypt.GenerateFromPassword([]byte("secreta"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		AdminUser: "admin", AdminPasswordHash: string(hash), SessionSecret: strings.Repeat("k", 32),
+		EmisorRUC: "20123456789", EmisorRazonSocial: "EMISOR SAC", EmisorDireccion: "AV. LIMA 123", EmisorUbigeo: "150101",
+		IGVTasa: decimal.RequireFromString("0.18"), APISUNATEnv: "DESARROLLO", APISUNATBaseURL: "https://back.apisunat.com",
+	}
+	m := mock.New()
+	return New(cfg, testRepo(t), m, &Hub{}, nil), m
+}
+
+func do(t *testing.T, s *Server, method, path, body string, ck *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if method != http.MethodGet {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if ck != nil {
+		req.AddCookie(ck)
+	}
+	rec := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, req)
+	return rec
+}
+
+func sesion(t *testing.T, s *Server) *http.Cookie {
+	t.Helper()
+	rec := do(t, s, http.MethodPost, "/api/login", `{"usuario":"admin","clave":"secreta"}`, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body)
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "ff_session" {
+			return c
+		}
+	}
+	t.Fatal("login sin cookie ff_session")
+	return nil
+}
+
+func decode(t *testing.T, rec *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	if err := json.Unmarshal(rec.Body.Bytes(), v); err != nil {
+		t.Fatalf("json %q: %v", rec.Body, err)
+	}
+}
+
+const factura = `{"tipo":"01","serie":"F001","fecha_emision":"2026-12-09","moneda":"PEN","forma_pago":"Contado",
+	"cliente":{"tipo_doc":"6","num_doc":"20100070970","nombre":"ACME SAC"},
+	"items":[{"descripcion":"Servicio","unidad":"ZZ","cantidad":"2","valor_unitario":"125.00","afectacion":"10"}]}`
+
+func crearCPE(t *testing.T, s *Server, ck *http.Cookie) string {
+	t.Helper()
+	rec := do(t, s, http.MethodPost, "/api/cpe", factura, ck)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("crear: %d %s", rec.Code, rec.Body)
+	}
+	var out struct{ ID string }
+	decode(t, rec, &out)
+	return out.ID
+}
+
+func serieID(t *testing.T, s *Server, serie string) repository.Serie {
+	t.Helper()
+	ss, err := s.Repo.Series(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range ss {
+		if x.Serie == serie {
+			return x
+		}
+	}
+	t.Fatalf("serie %s no existe", serie)
+	return repository.Serie{}
+}
+
+func TestSinSesion401(t *testing.T) {
+	s, _ := nuevoServer(t)
+	if rec := do(t, s, http.MethodGet, "/healthz", "", nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Errorf("healthz: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("sin cookie: %d", rec.Code)
+	}
+	if rec := do(t, s, http.MethodPost, "/api/login", `{"usuario":"admin","clave":"mala"}`, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("clave mala: %d", rec.Code)
+	}
+	if rec := do(t, s, http.MethodPost, "/api/login", `{"usuario":"otro","clave":"secreta"}`, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("usuario malo: %d", rec.Code)
+	}
+	ck := sesion(t, s)
+	if !ck.HttpOnly || ck.SameSite != http.SameSiteStrictMode || ck.Path != "/" || ck.Secure {
+		t.Errorf("cookie = %+v", ck)
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe", "", ck); rec.Code != http.StatusOK {
+		t.Errorf("con cookie: %d %s", rec.Code, rec.Body)
+	}
+	rec := do(t, s, http.MethodGet, "/api/me", "", ck)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"usuario":"admin"`) || !strings.Contains(rec.Body.String(), `"ambiente":"DESARROLLO"`) {
+		t.Errorf("me: %d %s", rec.Code, rec.Body)
+	}
+	alterada := *ck
+	alterada.Value = strings.Replace(ck.Value, ck.Value[:4], "AAAA", 1)
+	if rec := do(t, s, http.MethodGet, "/api/cpe", "", &alterada); rec.Code != http.StatusUnauthorized {
+		t.Errorf("cookie alterada: %d", rec.Code)
+	}
+	vencida := http.Cookie{Name: "ff_session", Value: s.firmar("admin", time.Now().Add(-time.Minute))}
+	if rec := do(t, s, http.MethodGet, "/api/cpe", "", &vencida); rec.Code != http.StatusUnauthorized {
+		t.Errorf("cookie vencida: %d", rec.Code)
+	}
+	rec = do(t, s, http.MethodPost, "/api/logout", "", ck)
+	if rec.Code != http.StatusNoContent || len(rec.Result().Cookies()) != 1 || rec.Result().Cookies()[0].MaxAge >= 0 {
+		t.Errorf("logout: %d %v", rec.Code, rec.Result().Cookies())
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"usuario":"admin","clave":"secreta"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec = httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, req)
+	if c := rec.Result().Cookies(); len(c) != 1 || !c[0].Secure {
+		t.Errorf("tras https la cookie debe ser Secure: %v", c)
+	}
+}
+
+func TestLoginThrottle(t *testing.T) {
+	s, _ := nuevoServer(t)
+	for i := 1; i <= 5; i++ {
+		if rec := do(t, s, http.MethodPost, "/api/login", `{"usuario":"admin","clave":"mala"}`, nil); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("intento %d: %d", i, rec.Code)
+		}
+	}
+	if rec := do(t, s, http.MethodPost, "/api/login", `{"usuario":"admin","clave":"mala"}`, nil); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("6.º intento: %d", rec.Code)
+	}
+	if rec := do(t, s, http.MethodPost, "/api/login", `{"usuario":"admin","clave":"secreta"}`, nil); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("clave buena durante el bloqueo: %d", rec.Code)
+	}
+}
+
+func TestContentTypeRequerido415(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	for _, path := range []string{"/api/cpe", "/api/login"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(factura))
+		req.Header.Set("Content-Type", "text/plain")
+		req.AddCookie(ck)
+		rec := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("%s: %d", path, rec.Code)
+		}
+	}
+	if rec := do(t, s, http.MethodPost, "/api/cpe", `{"tipo":"01","desconocido":1}`, ck); rec.Code != http.StatusBadRequest {
+		t.Errorf("campo desconocido: %d", rec.Code)
+	}
+}
+
+func TestSSERecibeEvento(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ts := httptest.NewServer(s.Routes())
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("sin sesión: %d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	req.AddCookie(ck)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Header.Get("Content-Type") != "text/event-stream" || resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Errorf("headers = %v", resp.Header)
+	}
+	// Los headers llegan después de Subscribe: el evento ya tiene destinatario.
+	s.Hub.Publish(kafka.Evento{ComprobanteID: "c1", FileName: "F", Estado: domain.EstadoAceptado, At: time.Now()})
+	sc := bufio.NewScanner(resp.Body)
+	var evento, data string
+	for sc.Scan() && data == "" {
+		switch l := sc.Text(); {
+		case strings.HasPrefix(l, "event: "):
+			evento = strings.TrimPrefix(l, "event: ")
+		case strings.HasPrefix(l, "data: "):
+			data = strings.TrimPrefix(l, "data: ")
+		}
+	}
+	var e map[string]any
+	if err := json.Unmarshal([]byte(data), &e); err != nil || evento != "cpe" || e["comprobante_id"] != "c1" || e["estado"] != "ACEPTADO" {
+		t.Errorf("evento %q %q: %v", evento, data, err)
+	}
+	cancel()
+	resp.Body.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for s.Hub.suscriptores() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := s.Hub.suscriptores(); n != 0 {
+		t.Errorf("suscriptores tras desconectar = %d", n)
+	}
+}
+
+func TestHubDescartaSiLleno(t *testing.T) {
+	var h Hub
+	ch, unsub := h.Subscribe()
+	defer unsub()
+	for i := 0; i < 40; i++ {
+		h.Publish(kafka.Evento{ComprobanteID: "x"}) // no bloquea aunque nadie lea
+	}
+	if len(ch) != 32 {
+		t.Errorf("buffer = %d", len(ch))
+	}
+}

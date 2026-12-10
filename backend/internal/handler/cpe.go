@@ -1,0 +1,256 @@
+package handler
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/kafka"
+	"github.com/farid/factuflow/internal/provider/apisunat"
+	"github.com/farid/factuflow/internal/repository"
+)
+
+var topicEmit = kafka.Colas[0].Topic // cpe.emit
+
+func (s *Server) emisor() apisunat.Emisor {
+	return apisunat.Emisor{RUC: s.Cfg.EmisorRUC, RazonSocial: s.Cfg.EmisorRazonSocial, Direccion: s.Cfg.EmisorDireccion, Ubigeo: s.Cfg.EmisorUbigeo}
+}
+
+func (s *Server) crearCPE(w http.ResponseWriter, r *http.Request) {
+	var req CPERequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	c, err := req.comprobante()
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	t, err := c.Validar(s.Cfg.IGVTasa)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	em := s.emisor()
+	out, err := s.Repo.CrearComprobante(r.Context(), c, t, em.RUC,
+		func(c domain.Comprobante) ([]byte, error) { return apisunat.BuildDocumentBody(c, t, em) }, topicEmit, kafka.PayloadEnvio)
+	if errors.Is(err, domain.ErrNoEncontrado) {
+		writeErr(w, r, errCampo{"serie", fmt.Sprintf("la serie %s-%s no está registrada", c.Tipo, c.Serie)})
+		return
+	}
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	fn := domain.FileName(em.RUC, out.Tipo, out.Serie, out.Correlativo)
+	s.Hub.Publish(kafka.Evento{ComprobanteID: out.ID, FileName: fn, Estado: out.Estado, Detalle: "crear", At: time.Now()})
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": out.ID, "file_name": fn, "estado": out.Estado, "totales": totalesDTO(t)})
+}
+
+func (s *Server) editarCPE(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req CPERequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	prev, _, err := s.Repo.Obtener(r.Context(), id)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	if prev.Estado != domain.EstadoError && prev.Estado != domain.EstadoExcepcion { // Editar lo vuelve a verificar bajo lock
+		writeErr(w, r, fmt.Errorf("solo se edita en ERROR o EXCEPCION, está en %s: %w", prev.Estado, domain.ErrEstadoInvalido))
+		return
+	}
+	c, err := req.comprobante()
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	if c.Tipo != prev.Tipo || c.Serie != prev.Serie {
+		writeErr(w, r, errCampo{"serie", "no se puede cambiar el tipo ni la serie: el número ya está asignado"})
+		return
+	}
+	t, err := c.Validar(s.Cfg.IGVTasa)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	c.ID, c.Correlativo = id, prev.Correlativo
+	body, err := apisunat.BuildDocumentBody(c, t, s.emisor())
+	if err != nil {
+		writeErr(w, r, fmt.Errorf("construir documentBody: %w", err))
+		return
+	}
+	fn := domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo)
+	if err := s.Repo.Editar(r.Context(), id, c, t, body, topicEmit, kafka.PayloadEnvio(id, fn)); err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	s.Hub.Publish(kafka.Evento{ComprobanteID: id, FileName: fn, Estado: domain.EstadoEncolado, Detalle: "edicion", At: time.Now()})
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "file_name": fn, "estado": domain.EstadoEncolado, "totales": totalesDTO(t)})
+}
+
+func (s *Server) reenviarCPE(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	desde := []domain.Estado{domain.EstadoError, domain.EstadoExcepcion, domain.EstadoDLQ}
+	if err := s.Repo.Reencolar(r.Context(), id, desde, topicEmit, kafka.PayloadEnvio(id, "")); err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	s.Hub.Publish(kafka.Evento{ComprobanteID: id, Estado: domain.EstadoEncolado, Detalle: "reenvio", At: time.Now()})
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "estado": domain.EstadoEncolado})
+}
+
+func (s *Server) obtenerCPE(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	c, t, err := s.Repo.Obtener(r.Context(), id)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	intentos, err := s.Repo.Intentos(r.Context(), id)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.detalle(c, t, intentos))
+}
+
+func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := repository.Filtro{Tipo: q.Get("tipo"), Serie: q.Get("serie"), Estado: q.Get("estado"), Cliente: q.Get("cliente")}
+	for _, p := range []struct {
+		campo string
+		dst   **time.Time
+	}{{"desde", &f.Desde}, {"hasta", &f.Hasta}} {
+		if v := q.Get(p.campo); v != "" {
+			d, err := fecha(p.campo, v)
+			if err != nil {
+				writeErr(w, r, err)
+				return
+			}
+			*p.dst = &d
+		}
+	}
+	for _, p := range []struct {
+		campo    string
+		dst      *int
+		min, max int
+	}{{"limit", &f.Limit, 1, 200}, {"offset", &f.Offset, 0, 1 << 30}} {
+		if v := q.Get(p.campo); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < p.min || n > p.max {
+				writeErr(w, r, errCampo{p.campo, fmt.Sprintf("%s debe ser un entero entre %d y %d", p.campo, p.min, p.max)})
+				return
+			}
+			*p.dst = n
+		}
+	}
+	cs, total, err := s.Repo.Listar(r.Context(), f)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	items := make([]CPEResponse, len(cs))
+	for i, c := range cs {
+		items[i] = s.resumen(c)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+}
+
+var formatosPDF = map[string]bool{"A4": true, "A5": true, "ticket58mm": true, "ticket80mm": true}
+
+func (s *Server) pdfCPE(w http.ResponseWriter, r *http.Request) {
+	formato := r.URL.Query().Get("formato")
+	if formato == "" {
+		formato = "A4"
+	}
+	if !formatosPDF[formato] {
+		writeErr(w, r, errCampo{"formato", "formato debe ser A4, A5, ticket58mm o ticket80mm"})
+		return
+	}
+	c, _, err := s.Repo.Obtener(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	if c.ProviderDocumentID == "" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "el comprobante aún no tiene documento en APISUNAT"})
+		return
+	}
+	fn := domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo)
+	rc, err := s.Provider.PDF(r.Context(), c.ProviderDocumentID, formato, fn)
+	if err != nil {
+		slog.Error("pdf de APISUNAT", "comprobante_id", c.ID, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "no se pudo obtener el PDF de APISUNAT"})
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fn+".pdf"))
+	if _, err := io.Copy(w, rc); err != nil {
+		slog.Warn("copiar pdf", "comprobante_id", c.ID, "err", err)
+	}
+}
+
+// archivoCPE descarga el XML o el CDR desde la URL que APISUNAT devolvió (proxy con guarda SSRF).
+func (s *Server) archivoCPE(cual string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, _, err := s.Repo.Obtener(r.Context(), chi.URLParam(r, "id"))
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		raw, prefijo := c.XMLURL, ""
+		if cual == "cdr" {
+			raw, prefijo = c.CDRURL, "R-"
+		}
+		if raw == "" {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "el comprobante aún no tiene " + cual})
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil || !s.hostPermitido(u) {
+			slog.Warn("url de "+cual+" no permitida", "comprobante_id", c.ID)
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "la URL del " + cual + " no apunta a APISUNAT"})
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		resp, err := s.HTTP.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if err == nil {
+				resp.Body.Close()
+				err = fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
+			slog.Error("descargar "+cual, "comprobante_id", c.ID, "err", err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "no se pudo descargar el " + cual + " de APISUNAT"})
+			return
+		}
+		defer resp.Body.Close()
+		ext := path.Ext(u.Path)
+		if ext == "" {
+			ext = ".xml"
+		}
+		fn := prefijo + domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo) + ext
+		// Contenido de terceros servido desde nuestro origen: siempre descarga, nunca render.
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fn))
+		if _, err := io.Copy(w, resp.Body); err != nil {
+			slog.Warn("copiar "+cual, "comprobante_id", c.ID, "err", err)
+		}
+	}
+}

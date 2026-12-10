@@ -1,0 +1,172 @@
+package handler
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/provider"
+	"github.com/farid/factuflow/internal/repository"
+)
+
+type SerieDTO struct {
+	ID                int    `json:"id"`
+	Tipo              string `json:"tipo"`
+	Serie             string `json:"serie"`
+	UltimoCorrelativo int    `json:"ultimo_correlativo"`
+	Activa            bool   `json:"activa"`
+	Bloqueada         bool   `json:"bloqueada"`
+	MotivoBloqueo     string `json:"motivo_bloqueo,omitempty"`
+}
+
+func serieDTO(s repository.Serie) SerieDTO {
+	return SerieDTO{s.ID, string(s.Tipo), s.Serie, s.UltimoCorrelativo, s.Activa, s.Bloqueada, s.MotivoBloqueo}
+}
+
+// bloquearSiAdelantada bloquea la serie si APISUNAT ya usó números que FactuFlow no reservó (emitir chocaría).
+// Local por delante de APISUNAT es normal (CPE encolados, en ERROR o aún no enviados) y no se bloquea:
+// bloquear ahí obligaría a reconciliar en cada arranque con CPE en ERROR.
+func bloquearSiAdelantada(ctx context.Context, repo *repository.Repo, s repository.Serie, remoto int) error {
+	if remoto > s.UltimoCorrelativo {
+		return repo.BloquearSerie(ctx, s.ID, fmt.Sprintf("APISUNAT=%d, local=%d: reconcilie la serie", remoto, s.UltimoCorrelativo))
+	}
+	if remoto < s.UltimoCorrelativo {
+		slog.Info("serie con CPE locales aún no registrados en APISUNAT", "tipo", s.Tipo, "serie", s.Serie, "apisunat", remoto, "local", s.UltimoCorrelativo)
+	}
+	return nil
+}
+
+// VerificarSeries compara cada serie activa con el lastNumber de APISUNAT al iniciar. Si APISUNAT no responde
+// solo registra un warning. Devuelve error solo ante fallos de BD.
+func VerificarSeries(ctx context.Context, repo *repository.Repo, p provider.InvoicingProvider) error {
+	series, err := repo.Series(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range series {
+		if !s.Activa {
+			continue
+		}
+		n, err := p.LastNumber(ctx, string(s.Tipo), s.Serie)
+		if err != nil {
+			slog.Warn("no se pudo verificar la serie con APISUNAT", "tipo", s.Tipo, "serie", s.Serie, "err", err)
+			continue
+		}
+		if err := bloquearSiAdelantada(ctx, repo, s, n); err != nil {
+			return fmt.Errorf("verificar serie %s: %w", s.Serie, err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) listarSeries(w http.ResponseWriter, r *http.Request) {
+	ss, err := s.Repo.Series(r.Context())
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	out := make([]SerieDTO, len(ss))
+	for i, x := range ss {
+		out[i] = serieDTO(x)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) buscarSerie(ctx context.Context, match func(repository.Serie) bool) (repository.Serie, error) {
+	ss, err := s.Repo.Series(ctx)
+	if err != nil {
+		return repository.Serie{}, err
+	}
+	for _, x := range ss {
+		if match(x) {
+			return x, nil
+		}
+	}
+	return repository.Serie{}, domain.ErrNoEncontrado
+}
+
+var serieRe = regexp.MustCompile(`^[FB][A-Z0-9]{3}$`)
+
+func (s *Server) crearSerie(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Tipo  string `json:"tipo"`
+		Serie string `json:"serie"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	letras := map[string]string{"01": "F", "03": "B", "07": "FB", "08": "FB"}[req.Tipo]
+	switch {
+	case letras == "":
+		writeErr(w, r, errCampo{"tipo", "tipo debe ser 01, 03, 07 u 08"})
+		return
+	case !serieRe.MatchString(req.Serie) || !strings.ContainsRune(letras, rune(req.Serie[0])):
+		writeErr(w, r, errCampo{"serie", fmt.Sprintf("serie inválida: 4 caracteres en mayúscula que empiezan con %s", letras)})
+		return
+	}
+	ctx := r.Context()
+	tipo := domain.TipoComprobante(req.Tipo)
+	if err := s.Repo.UpsertSerie(ctx, tipo, req.Serie); err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	sr, err := s.buscarSerie(ctx, func(x repository.Serie) bool { return x.Tipo == tipo && x.Serie == req.Serie })
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	// Una serie nueva puede tener números previos en APISUNAT: sin verificarla no se emite.
+	n, err := s.Provider.LastNumber(ctx, req.Tipo, req.Serie)
+	if err != nil {
+		slog.Warn("serie nueva sin verificar en APISUNAT", "serie", req.Serie, "err", err)
+		err = s.Repo.BloquearSerie(ctx, sr.ID, "no se pudo verificar con APISUNAT: reconcilie la serie")
+	} else {
+		err = bloquearSiAdelantada(ctx, s.Repo, sr, n)
+	}
+	if err == nil {
+		sr, err = s.buscarSerie(ctx, func(x repository.Serie) bool { return x.ID == sr.ID })
+	}
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, serieDTO(sr))
+}
+
+// reconciliarSerie fija ultimo_correlativo con el lastNumber de APISUNAT (sin retroceder bajo el local) y desbloquea.
+func (s *Server) reconciliarSerie(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, r, domain.ErrNoEncontrado)
+		return
+	}
+	ctx := r.Context()
+	sr, err := s.buscarSerie(ctx, func(x repository.Serie) bool { return x.ID == id })
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	n, err := s.Provider.LastNumber(ctx, string(sr.Tipo), sr.Serie)
+	if err != nil {
+		slog.Error("lastNumber para reconciliar", "serie", sr.Serie, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "APISUNAT no respondió; intente de nuevo"})
+		return
+	}
+	// Retroceder bajo el local chocaría con CPE ya numerados (UNIQUE tipo+serie+correlativo).
+	if err := s.Repo.ReconciliarSerie(ctx, id, max(n, sr.UltimoCorrelativo)); err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	if sr, err = s.buscarSerie(ctx, func(x repository.Serie) bool { return x.ID == id }); err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, serieDTO(sr))
+}
