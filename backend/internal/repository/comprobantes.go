@@ -335,13 +335,18 @@ func reenviables(desde []domain.Estado) []domain.Estado {
 }
 
 // Reencolar vuelve a ENCOLADO conservando el número y deja el mensaje en outbox.
+// Desde ERROR|EXCEPCION olvida el documento del proveedor (se reenvía); desde DLQ lo conserva (sigue el poll).
 func (r *Repo) Reencolar(ctx context.Context, id string, desde []domain.Estado, outboxTopic string, payload []byte) error {
 	return r.inTx(ctx, func(tx pgx.Tx) error {
 		if err := lockEstado(ctx, tx, id, reenviables(desde), domain.EstadoEncolado); err != nil {
 			return err
 		}
 		var fn string
-		if err := tx.QueryRow(ctx, `UPDATE comprobantes SET estado='ENCOLADO', updated_at=now() WHERE id=$1 RETURNING file_name`, id).Scan(&fn); err != nil {
+		if err := tx.QueryRow(ctx, `UPDATE comprobantes SET estado='ENCOLADO', updated_at=now(),
+			provider_document_id=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE provider_document_id END,
+			xml_url=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE xml_url END,
+			cdr_url=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE cdr_url END
+			WHERE id=$1 RETURNING file_name`, id).Scan(&fn); err != nil {
 			return fmt.Errorf("reencolar: %w", err)
 		}
 		if err := insertOutbox(ctx, tx, outboxTopic, fn, payload); err != nil {
@@ -377,6 +382,7 @@ func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t do
 			refTipo, refSerie, refCorr, motCod, motDesc = &rt, &r.Serie, &r.Correlativo, &r.MotivoCodigo, &r.MotivoDesc
 		}
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado='ENCOLADO', version=version+1, updated_at=now(), document_body=$2,
+			provider_document_id=NULL, xml_url=NULL, cdr_url=NULL,
 			fecha_emision=$3, moneda=$4, cliente_tipo_doc=$5, cliente_num_doc=$6, cliente_nombre=$7, cliente_email=NULLIF($8,''),
 			gravada=$9, exonerada=$10, inafecta=$11, igv=$12, total=$13, descuento_global=$14, forma_pago=$15, tipo_cambio=$16,
 			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20, neto_pendiente=$21, total_con_percepcion=$22,

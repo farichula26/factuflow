@@ -41,6 +41,11 @@ func (m *Mock) Send(_ context.Context, fileName string, _ []byte, _ string) (str
 		}
 		return "", &provider.TransientError{Err: fmt.Errorf("mock: fallo de envío")}
 	}
+	for _, d := range m.Docs { // como APISUNAT: un fileName solo puede tener un documento vigente (no EXCEPCION)
+		if d.FileName == fileName && d.Status != provider.Excepcion {
+			return "", &provider.RejectedError{HTTPStatus: 400, Detail: "mock: documento duplicado " + fileName}
+		}
+	}
 	id := "mock-" + strconv.Itoa(len(m.Docs)+1)
 	m.Docs[id] = provider.Documento{ID: id, Status: provider.Pendiente, FileName: fileName}
 	if m.AmbiguousSendN > 0 {
@@ -73,7 +78,7 @@ func (m *Mock) FindBySerieNumero(_ context.Context, tipo, serie string, numero i
 	defer m.mu.Unlock()
 	for _, d := range m.Docs {
 		p := strings.Split(d.FileName, "-") // RUC-TT-SSSS-NNNNNNNN
-		if len(p) != 4 || p[1] != tipo || p[2] != serie {
+		if len(p) != 4 || p[1] != tipo || p[2] != serie || d.Status == provider.Excepcion {
 			continue
 		}
 		if n, err := strconv.Atoi(p[3]); err == nil && n == numero {

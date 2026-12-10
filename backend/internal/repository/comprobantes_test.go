@@ -219,7 +219,11 @@ func TestEditarYReencolar(t *testing.T) {
 	if err := r.Editar(ctx, out.ID, c, tot, body, "cpe.emit", []byte(`{}`)); !errors.Is(err, domain.ErrEstadoInvalido) {
 		t.Fatalf("editar en ENCOLADO: %v", err)
 	}
-	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, Intento{Op: "envio", Nivel: "1m", Error: "x"}); err != nil {
+	docs := func(id string) Cambios {
+		x, c := "http://x/xml", "http://x/cdr"
+		return Cambios{ProviderDocumentID: &id, XMLURL: &x, CDRURL: &c}
+	}
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, docs("doc-err"), Intento{Op: "envio", Nivel: "1m", Error: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	c2, t2 := c, tot
@@ -234,7 +238,7 @@ func TestEditarYReencolar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Correlativo != 1 || g.Version != 2 || g.Estado != domain.EstadoEncolado {
+	if g.Correlativo != 1 || g.Version != 2 || g.Estado != domain.EstadoEncolado || g.ProviderDocumentID != "" || g.XMLURL != "" || g.CDRURL != "" {
 		t.Fatalf("g = %+v", g)
 	}
 	if rf := g.Referencia; rf == nil || rf.Tipo != domain.TipoBoleta || rf.Serie != "B001" || rf.Correlativo != 9 || rf.MotivoCodigo != "02" || rf.MotivoDesc != "nuevo" {
@@ -255,12 +259,27 @@ func TestEditarYReencolar(t *testing.T) {
 	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE nivel='1m'`); n != 1 {
 		t.Fatalf("nivel texto = %d", n)
 	}
-	// Reencolar desde DLQ
-	_ = r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoDLQ, Cambios{}, Intento{Op: "dlq"})
+	// Reencolar desde EXCEPCION: el documento previo no tiene valor legal, se olvida para reenviar
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoExcepcion, docs("doc-exc"), Intento{Op: "poll"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reencolar(ctx, out.ID, []domain.Estado{domain.EstadoExcepcion}, "cpe.emit", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if g, _, _ := r.Obtener(ctx, out.ID); g.ProviderDocumentID != "" || g.XMLURL != "" || g.CDRURL != "" {
+		t.Fatalf("reencolar desde EXCEPCION conserva documento: %+v", g)
+	}
+	// Reencolar desde DLQ: conserva el documento para seguir haciendo poll
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoDLQ, docs("doc-dlq"), Intento{Op: "dlq"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.Reencolar(ctx, out.ID, []domain.Estado{domain.EstadoDLQ}, "cpe.emit", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE op='reenvio'`); n != 1 {
+	if g, _, _ := r.Obtener(ctx, out.ID); g.ProviderDocumentID != "doc-dlq" || g.XMLURL != "http://x/xml" || g.CDRURL != "http://x/cdr" {
+		t.Fatalf("reencolar desde DLQ perdió el documento: %+v", g)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE op='reenvio'`); n != 2 {
 		t.Fatalf("reenvio = %d", n)
 	}
 }

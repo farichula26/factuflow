@@ -135,6 +135,16 @@ func TestFindBySerieNumero(t *testing.T) {
 	if err != nil || d == nil || d.ID != "abc" || d.Status != provider.Aceptado {
 		t.Fatalf("d=%v err=%v", d, err)
 	}
+	resp = `[{"_id":"exc","status":"EXCEPCION","fileName":"F-7"},{"_id":"pen","status":"PENDIENTE","fileName":"F-7"}]`
+	d, err = c.FindBySerieNumero(context.Background(), "01", "F001", 7)
+	if err != nil || d == nil || d.ID != "pen" || d.Status != provider.Pendiente {
+		t.Fatalf("[EXCEPCION, PENDIENTE]: d=%v err=%v", d, err)
+	}
+	resp = `[{"_id":"exc","status":"EXCEPCION","fileName":"F-7"}]`
+	d, err = c.FindBySerieNumero(context.Background(), "01", "F001", 7)
+	if err != nil || d != nil {
+		t.Fatalf("[EXCEPCION]: d=%v err=%v", d, err)
+	}
 }
 
 func TestLastNumber(t *testing.T) {

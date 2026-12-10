@@ -70,8 +70,6 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 	if c.ProviderDocumentID != "" { // el proveedor ya tiene el documento: no se reenvía
 		return p.pendiente(ctx, c.ID, fileName, c.ProviderDocumentID, nivel, now, 0)
 	}
-	// En ENVIANDO es un reintento o una reentrega tras caída: el Send previo pudo haber llegado.
-	verificar := env.Ambiguo || c.Estado == domain.EstadoEnviando
 	if c.Estado == domain.EstadoEncolado {
 		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "enviando"}
 		if ok, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEncolado}, domain.EstadoEnviando, repository.Cambios{}, in); !ok {
@@ -79,16 +77,16 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 		}
 	}
 
+	// Siempre se busca antes de enviar: una reentrega tras caída, un reintento ambiguo o un reenvío desde DLQ
+	// pueden tener ya el documento en el proveedor. FindBySerieNumero ignora los EXCEPCION.
 	start := time.Now()
-	if verificar {
-		d, err := p.Provider.FindBySerieNumero(ctx, string(c.Tipo), c.Serie, c.Correlativo)
-		if err != nil { // sin poder verificar no se envía
-			in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "transitorio", Error: "verificar existencia: " + err.Error(), HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
-			return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
-		}
-		if d != nil {
-			return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start))
-		}
+	d, err := p.Provider.FindBySerieNumero(ctx, string(c.Tipo), c.Serie, c.Correlativo)
+	if err != nil { // sin poder verificar no se envía
+		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "transitorio", Error: "verificar existencia: " + err.Error(), HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
+		return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
+	}
+	if d != nil {
+		return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start))
 	}
 
 	docID, err := p.Provider.Send(ctx, fileName, body, c.Cliente.Email)

@@ -222,7 +222,7 @@ func TestProcessorSendAmbiguoAdoptaDocumentoExistente(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Sends) != 1 || pv.finds != 1 {
+	if len(m.Sends) != 1 || pv.finds != 2 { // búsqueda antes de cada Send; el 2º Handle adopta sin enviar
 		t.Fatalf("sends=%d finds=%d", len(m.Sends), pv.finds)
 	}
 	if st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "mock-1" || n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" {
@@ -242,6 +242,51 @@ func TestProcessorReentregaEnEnviandoNoReenvia(t *testing.T) {
 	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoPendiente || n.Env.Op != "poll" {
 		t.Fatalf("sends=%d estado=%s next=%+v", len(m.Sends), st.c.Estado, n)
 	}
+}
+
+func TestProcessorReenvioTrasExcepcionEnviaDeNuevo(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	m.Docs["exc-1"] = provider.Documento{ID: "exc-1", Status: provider.Excepcion, FileName: st.fileName}
+	p, _ := newProcessor(st, m)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 1 || st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID == "exc-1" || n.Env.Op != "poll" {
+		t.Fatalf("sends=%d estado=%s docID=%q next=%+v", len(m.Sends), st.c.Estado, st.c.ProviderDocumentID, n)
+	}
+}
+
+func TestProcessorReenvioDesdeDLQNoDuplica(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	m.Docs["mock-1"] = provider.Documento{ID: "mock-1", Status: provider.Pendiente, FileName: st.fileName}
+	p, _ := newProcessor(st, m)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "mock-1" || n.Topic != "cpe.retry.1m" {
+		t.Fatalf("sends=%d estado=%s docID=%q next=%+v", len(m.Sends), st.c.Estado, st.c.ProviderDocumentID, n)
+	}
+}
+
+func TestProcessorBusquedaTransitoriaNoEnvia(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	pv := &findFalla{Mock: m}
+	p, _ := newProcessor(st, pv)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoEnviando || n.Topic != "cpe.retry.1m" || n.Env.Attempt != 1 {
+		t.Fatalf("sends=%d estado=%s next=%+v", len(m.Sends), st.c.Estado, n)
+	}
+}
+
+type findFalla struct{ *mock.Mock }
+
+func (findFalla) FindBySerieNumero(context.Context, string, string, int) (*provider.Documento, error) {
+	return nil, &provider.TransientError{HTTPStatus: 503, Err: fmt.Errorf("getAll caído")}
 }
 
 func TestProcessorConDocumentIDNoReenvia(t *testing.T) {

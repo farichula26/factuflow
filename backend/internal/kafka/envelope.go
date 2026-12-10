@@ -14,7 +14,7 @@ type Envelope struct {
 	NotBefore     time.Time  `json:"not_before"`
 	FirstPollAt   *time.Time `json:"first_poll_at,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
-	// Ambiguo: algún Send pudo haber llegado al proveedor; antes de reenviar hay que buscarlo por serie+número.
+	// Ambiguo: algún Send pudo haber llegado al proveedor. Solo observabilidad: el processor busca antes de todo Send.
 	Ambiguo bool `json:"ambiguo,omitempty"`
 }
 

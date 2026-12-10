@@ -206,11 +206,14 @@ func (c *Client) FindBySerieNumero(ctx context.Context, tipo, serie string, nume
 	if err := c.call(ctx, http.MethodGet, "/documents/getAll", q, nil, false, &ds); err != nil {
 		return nil, err
 	}
-	if len(ds) == 0 {
-		return nil, nil
+	// EXCEPCION no tiene valor legal ni consume el número: se ignora para poder reenviar el CPE corregido.
+	for _, dj := range ds {
+		if dj.Status != provider.Excepcion {
+			d := dj.doc()
+			return &d, nil
+		}
 	}
-	d := ds[0].doc()
-	return &d, nil
+	return nil, nil
 }
 
 func (c *Client) PDF(ctx context.Context, documentID, formato, fileName string) (io.ReadCloser, error) {
