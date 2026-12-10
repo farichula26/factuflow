@@ -34,9 +34,12 @@ func NewLadder(delays []time.Duration) Ladder {
 	}
 }
 
-// NewProducer crea el cliente con el que se publica (relay y consumidores): acks de todas las ISR, idempotente.
+// NewProducer crea el cliente con el que se publica (relay y consumidores): acks de todas las ISR, sin idempotencia.
+// Con escritura idempotente franz-go no falla un registro ya enviado aunque se cancele su ctx, así que con el broker
+// caído ProduceSync no respetaba el timeout de 10s del Relay (que dejaba la transacción de outbox abierta). Los consumidores ya toleran duplicados
+// (at-least-once) y sin idempotencia hay 1 request en vuelo por broker, así que el orden por partición se mantiene.
 func NewProducer(brokers []string) (*kgo.Client, error) {
-	return kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.RequiredAcks(kgo.AllISRAcks()))
+	return kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.RequiredAcks(kgo.AllISRAcks()), kgo.DisableIdempotentWrite())
 }
 
 // EnsureTopics crea los tópicos (por defecto los de Colas) con 3 particiones y RF 1; los existentes se ignoran.
