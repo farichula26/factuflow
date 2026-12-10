@@ -446,26 +446,30 @@ func (s *numRepetida) FindBySerieNumero(_ context.Context, _, serie string, _ in
 }
 
 func TestProcessorRechazo1033Adopta(t *testing.T) {
-	rej := &provider.RejectedError{HTTPStatus: 400, Detail: "1033: El comprobante fue registrado previamente (Numeración repetida)"}
-	t.Run("encontrado tras 1033: adopta", func(t *testing.T) {
-		st, m := newFakeStore(domain.EstadoEncolado), mock.New()
-		m.FailSendN, m.SendErr = 1, rej
-		pv := &numRepetida{Mock: m, indexado: true}
-		p, _ := newProcessor(st, pv)
-		n, err := p.Handle(context.Background(), sendEnv())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "prev-1" || n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" {
-			t.Fatalf("estado=%s docID=%q next=%+v", st.c.Estado, st.c.ProviderDocumentID, n)
-		}
-		if len(m.Sends) != 1 || pv.finds != 2 {
-			t.Fatalf("sends=%d finds=%d", len(m.Sends), pv.finds)
-		}
-	})
+	for _, detail := range []string{
+		`{"code":"1033","message":"Numeración repetida. El documento con número 'F001-00000007' ya existe."}`,
+		`{"code":1033,"message":"Numeración repetida"}`,
+	} {
+		t.Run("encontrado tras 1033: adopta "+detail[:14], func(t *testing.T) {
+			st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+			m.FailSendN, m.SendErr = 1, &provider.RejectedError{HTTPStatus: 400, Detail: detail}
+			pv := &numRepetida{Mock: m, indexado: true}
+			p, _ := newProcessor(st, pv)
+			n, err := p.Handle(context.Background(), sendEnv())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "prev-1" || n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" {
+				t.Fatalf("estado=%s docID=%q next=%+v", st.c.Estado, st.c.ProviderDocumentID, n)
+			}
+			if len(m.Sends) != 1 || pv.finds != 2 {
+				t.Fatalf("sends=%d finds=%d", len(m.Sends), pv.finds)
+			}
+		})
+	}
 	t.Run("no encontrado tras 1033: transitorio", func(t *testing.T) {
 		st, m := newFakeStore(domain.EstadoEncolado), mock.New()
-		m.FailSendN, m.SendErr = 1, rej
+		m.FailSendN, m.SendErr = 1, &provider.RejectedError{HTTPStatus: 400, Detail: `{"code":"1033","message":"Numeración repetida"}`}
 		p, _ := newProcessor(st, &numRepetida{Mock: m})
 		n, err := p.Handle(context.Background(), sendEnv())
 		if err != nil {
@@ -476,6 +480,19 @@ func TestProcessorRechazo1033Adopta(t *testing.T) {
 		}
 		if last := st.intentos[len(st.intentos)-1]; last.Resultado == "rechazado" || !strings.Contains(last.Error, "1033") {
 			t.Fatalf("intento = %+v", last)
+		}
+	})
+	t.Run("otro código con 1033 en el mensaje: ERROR", func(t *testing.T) {
+		st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+		m.FailSendN, m.SendErr = 1, &provider.RejectedError{HTTPStatus: 400, Detail: `{"code":"2017","message":"El RUC 20100331033 no está habilitado"}`}
+		pv := &numRepetida{Mock: m, indexado: true}
+		p, _ := newProcessor(st, pv)
+		n, err := p.Handle(context.Background(), sendEnv())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.c.Estado != domain.EstadoError || n != (Next{}) || pv.finds != 1 {
+			t.Fatalf("estado=%s next=%+v finds=%d", st.c.Estado, n, pv.finds)
 		}
 	})
 }

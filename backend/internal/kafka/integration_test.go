@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -272,5 +273,86 @@ func TestOutboxSobreviveKafkaCaido(t *testing.T) {
 	fileName := domain.FileName("20123456789", cpe.Tipo, cpe.Serie, cpe.Correlativo)
 	if string(recs[0].Key) != fileName || env.ComprobanteID != cpe.ID || env.Op != "send" || env.Attempt != 0 {
 		t.Fatalf("key=%s env=%+v", recs[0].Key, env)
+	}
+}
+
+// pgStore falla como Postgres ante un id que no es UUID (22P02), no con ErrNoEncontrado.
+type pgStore struct{ *fakeStore }
+
+func (s pgStore) Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error) {
+	if id != s.c.ID {
+		return domain.Comprobante{}, domain.Totales{}, errors.New(`invalid input syntax for type uuid (SQLSTATE 22P02)`)
+	}
+	return s.fakeStore.Obtener(ctx, id)
+}
+
+// Un mensaje inválido se descarta con commit y no bloquea el tópico: el registro válido siguiente se procesa.
+func TestConsumerDescartaMensajeInvalido(t *testing.T) {
+	brokers := testBrokers(t)
+	viejo := backoff
+	backoff = 100 * time.Millisecond
+	t.Cleanup(func() { backoff = viejo })
+	const id = "7f1c2a9e-3b4d-4e5f-8a6b-1c2d3e4f5a6b"
+	for _, tc := range []struct{ name, value string }{
+		{"vacío", `{}`},
+		{"id no uuid", `{"comprobante_id":"x","op":"send"}`},
+		{"json inválido", `{no es json`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			colas, adm := testColas(t, brokers)
+			ladder := NewLadder([]time.Duration{time.Second, 2 * time.Second, 3 * time.Second})
+			ladder.Topics = [3]string{colas[1].Topic, colas[2].Topic, colas[3].Topic}
+			st := newFakeStore(domain.EstadoEncolado)
+			st.c.ID = id
+			store := pgStore{st}
+			procesado := make(chan struct{}, 1)
+			proc := &Processor{Store: store, Provider: mock.New(), Ladder: ladder, Notify: func(e Evento) {
+				if e.Estado == domain.EstadoPendiente {
+					procesado <- struct{}{}
+				}
+			}}
+			prod, err := NewProducer(brokers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prod.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			k := []byte(st.fileName) // misma key → misma partición, en orden
+			if err := prod.ProduceSync(ctx,
+				&kgo.Record{Topic: colas[0].Topic, Key: k, Value: []byte(tc.value)},
+				&kgo.Record{Topic: colas[0].Topic, Key: k, Value: PayloadEnvio(id, "")},
+			).FirstErr(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- (&Consumer{Brokers: brokers, Group: colas[0].Group, Topic: colas[0].Topic, Proc: proc, Producer: prod}).Run(ctx)
+			}()
+			select {
+			case <-procesado:
+			case <-time.After(15 * time.Second):
+				t.Fatal("el registro válido no se procesó")
+			}
+			var commit int64
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+				offs, err := adm.FetchOffsets(ctx, colas[0].Group)
+				if err != nil {
+					t.Fatal(err)
+				}
+				commit = 0
+				offs.Each(func(o kadm.OffsetResponse) { commit += max(o.At, 0) })
+				if commit == 2 {
+					break
+				}
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if commit != 2 || st.c.Estado != domain.EstadoPendiente {
+				t.Fatalf("offset confirmado = %d, want 2; estado = %s", commit, st.c.Estado)
+			}
+		})
 	}
 }

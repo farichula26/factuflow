@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sync"
 	"time"
 
@@ -87,16 +88,22 @@ func (c *Consumer) Run(ctx context.Context) error {
 		fs.EachError(func(t string, p int32, err error) {
 			slog.Error("fetch kafka", "group", c.Group, "topic", t, "partition", p, "err", err)
 		})
+		// Una partición con un registro abandonado no avanza más en este lote, aunque un callback la reasigne:
+		// procesar N+1 y hacer commit dejaría atrás a N.
+		abandonadas := map[int32]bool{}
 		for _, r := range fs.Records() {
 			mu.Lock()
-			if revocadas[r.Partition] {
+			if abandonadas[r.Partition] || revocadas[r.Partition] {
+				abandonadas[r.Partition] = true
 				mu.Unlock()
 				continue
 			}
 			rctx, cancel := context.WithCancel(ctx)
 			actual.part, actual.cancel = r.Partition, cancel
 			mu.Unlock()
-			c.procesar(rctx, cl, r)
+			if !c.procesar(rctx, cl, r) {
+				abandonadas[r.Partition] = true
+			}
 			mu.Lock()
 			actual.cancel = nil
 			mu.Unlock()
@@ -108,30 +115,36 @@ func (c *Consumer) Run(ctx context.Context) error {
 	}
 }
 
-// procesar maneja un registro. Si ctx se cancela (apagado o partición revocada) sale sin publicar ni hacer commit:
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// procesar maneja un registro; false si lo abandonó sin commit porque ctx se canceló (apagado o partición revocada):
 // la reentrega vuelve a ejecutar Handle, que es idempotente por estado y lease.
-func (c *Consumer) procesar(ctx context.Context, cl *kgo.Client, r *kgo.Record) {
+func (c *Consumer) procesar(ctx context.Context, cl *kgo.Client, r *kgo.Record) bool {
 	var env Envelope
-	if err := json.Unmarshal(r.Value, &env); err != nil {
+	err := json.Unmarshal(r.Value, &env)
+	if err == nil && (!uuidRe.MatchString(env.ComprobanteID) || (env.Op != "send" && env.Op != "poll")) {
+		err = fmt.Errorf("comprobante_id %q u op %q inválidos", env.ComprobanteID, env.Op)
+	}
+	if err != nil { // reintentarlo bloquearía el tópico entero: se descarta
 		slog.Error("mensaje inválido; se descarta", "topic", r.Topic, "offset", r.Offset, "err", err)
 		c.commit(ctx, cl, r)
-		return
+		return true
 	}
 	log := slog.With("topic", r.Topic, "key", string(r.Key), "comprobante_id", env.ComprobanteID, "op", env.Op, "attempt", env.Attempt)
 	if c.Proc == nil {
 		log.Warn("comprobante en DLQ: requiere reenvío manual", "last_error", env.LastError)
 		c.commit(ctx, cl, r)
-		return
+		return true
 	}
 	if !esperar(ctx, time.Until(env.NotBefore)) {
-		return
+		return false
 	}
 	var next Next
 	for {
 		n, err := c.Proc.Handle(ctx, env)
 		// Con ctx cancelado el cliente APISUNAT reporta un TransientError: no se actúa sobre ese resultado.
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		if err == nil {
 			next = n
@@ -139,7 +152,7 @@ func (c *Consumer) procesar(ctx context.Context, cl *kgo.Client, r *kgo.Record) 
 		}
 		log.Error("handle falló; se reintenta el mismo registro", "err", err)
 		if !esperar(ctx, backoff) {
-			return
+			return false
 		}
 	}
 	if next.Topic != "" {
@@ -153,11 +166,12 @@ func (c *Consumer) procesar(ctx context.Context, cl *kgo.Client, r *kgo.Record) 
 			}
 			log.Error("publicar siguiente falló; se reintenta", "next_topic", next.Topic, "err", err)
 			if !esperar(ctx, backoff) {
-				return
+				return false
 			}
 		}
 	}
 	c.commit(ctx, cl, r)
+	return true
 }
 
 func (c *Consumer) commit(ctx context.Context, cl *kgo.Client, r *kgo.Record) {

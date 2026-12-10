@@ -47,7 +47,9 @@ func muestra() (domain.Comprobante, domain.Totales) {
 func crear(r *Repo, c domain.Comprobante, t domain.Totales) (domain.Comprobante, error) {
 	return r.CrearComprobante(context.Background(), c, t, ruc,
 		func(c domain.Comprobante) ([]byte, error) { return []byte(fmt.Sprintf(`{"n":%d}`, c.Correlativo)), nil },
-		"cpe.emit", func(id, _ string) []byte { return []byte(fmt.Sprintf(`{"comprobante_id":%q,"op":"send","attempt":0}`, id)) })
+		"cpe.emit", func(id, _ string) []byte {
+			return []byte(fmt.Sprintf(`{"comprobante_id":%q,"op":"send","attempt":0}`, id))
+		})
 }
 
 func count(t *testing.T, pool *pgxpool.Pool, q string, args ...any) int {
@@ -383,5 +385,12 @@ func TestReclamar(t *testing.T) {
 	}
 	if ok, err := r.Reclamar(ctx, out.ID, 30*time.Second); ok || err != nil {
 		t.Fatalf("reclamar en PENDIENTE: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestObtenerIDNoUUID(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	if _, _, err := r.Obtener(context.Background(), "not-a-uuid"); !errors.Is(err, domain.ErrNoEncontrado) {
+		t.Fatalf("err = %v, want ErrNoEncontrado", err)
 	}
 }

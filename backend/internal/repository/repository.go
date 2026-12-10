@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/farid/factuflow/internal/domain"
@@ -81,7 +82,8 @@ func insertOutbox(ctx context.Context, tx pgx.Tx, topic, key string, payload []b
 }
 
 func notFound(err error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
+	var pgErr *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "22P02") { // 22P02: id que no es UUID
 		return domain.ErrNoEncontrado
 	}
 	return err
