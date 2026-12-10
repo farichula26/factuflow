@@ -112,6 +112,15 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 	}
 	in.Error = err.Error()
 	var rej *provider.RejectedError
+	if errors.As(err, &rej) && strings.Contains(rej.Detail, "1033") {
+		// 1033 "Numeración repetida": el fileName ya existe en APISUNAT (un Send previo que getAll aún no listaba).
+		// No es un rechazo del CPE: se adopta el existente; si aún no aparece, se reintenta por la escalera.
+		if d, ferr := p.Provider.FindBySerieNumero(ctx, string(c.Tipo), c.Serie, c.Correlativo); ferr == nil && d != nil {
+			return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start))
+		}
+		env.Ambiguo, in.Resultado = true, "ambiguo"
+		return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
+	}
 	if errors.As(err, &rej) {
 		in.Resultado = "rechazado"
 		set := repository.Cambios{Faults: jsonList([]string{rej.Detail})}

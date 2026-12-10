@@ -428,3 +428,54 @@ func TestProcessorPollVenceADLQ(t *testing.T) {
 		t.Fatalf("next=%+v estado=%s", n, st.c.Estado)
 	}
 }
+
+// numRepetida simula APISUNAT: el documento ya existe pero getAll aún no lo listaba en la búsqueda previa al Send,
+// y el Send responde 400 "1033" (numeración repetida). indexado=false: getAll nunca lo encuentra.
+type numRepetida struct {
+	*mock.Mock
+	indexado bool
+	finds    int
+}
+
+func (s *numRepetida) FindBySerieNumero(_ context.Context, _, serie string, _ int) (*provider.Documento, error) {
+	s.finds++
+	if s.finds == 1 || !s.indexado {
+		return nil, nil
+	}
+	return &provider.Documento{ID: "prev-1", Status: provider.Pendiente, FileName: "20123456789-01-" + serie + "-00000007"}, nil
+}
+
+func TestProcessorRechazo1033Adopta(t *testing.T) {
+	rej := &provider.RejectedError{HTTPStatus: 400, Detail: "1033: El comprobante fue registrado previamente (Numeración repetida)"}
+	t.Run("encontrado tras 1033: adopta", func(t *testing.T) {
+		st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+		m.FailSendN, m.SendErr = 1, rej
+		pv := &numRepetida{Mock: m, indexado: true}
+		p, _ := newProcessor(st, pv)
+		n, err := p.Handle(context.Background(), sendEnv())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "prev-1" || n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" {
+			t.Fatalf("estado=%s docID=%q next=%+v", st.c.Estado, st.c.ProviderDocumentID, n)
+		}
+		if len(m.Sends) != 1 || pv.finds != 2 {
+			t.Fatalf("sends=%d finds=%d", len(m.Sends), pv.finds)
+		}
+	})
+	t.Run("no encontrado tras 1033: transitorio", func(t *testing.T) {
+		st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+		m.FailSendN, m.SendErr = 1, rej
+		p, _ := newProcessor(st, &numRepetida{Mock: m})
+		n, err := p.Handle(context.Background(), sendEnv())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.c.Estado != domain.EstadoEnviando || n.Topic != "cpe.retry.1m" || n.Env.Attempt != 1 || !n.Env.Ambiguo {
+			t.Fatalf("estado=%s next=%+v", st.c.Estado, n)
+		}
+		if last := st.intentos[len(st.intentos)-1]; last.Resultado == "rechazado" || !strings.Contains(last.Error, "1033") {
+			t.Fatalf("intento = %+v", last)
+		}
+	})
+}
