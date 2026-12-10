@@ -1,0 +1,117 @@
+// Command api arranca FactuFlow: migra, verifica series, levanta relay + consumidores Kafka y la API HTTP.
+//
+//	cd backend && set -a; source ../.env; set +a; go run ./cmd/api
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/twmb/franz-go/pkg/kadm"
+
+	"github.com/farid/factuflow/internal/config"
+	"github.com/farid/factuflow/internal/handler"
+	"github.com/farid/factuflow/internal/kafka"
+	"github.com/farid/factuflow/internal/provider/apisunat"
+	"github.com/farid/factuflow/internal/repository"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("factuflow terminó con error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	repo := &repository.Repo{Pool: pool}
+	if err := repository.Migrate(ctx, pool); err != nil {
+		return err
+	}
+
+	producer, err := kafka.NewProducer(cfg.KafkaBrokers)
+	if err != nil {
+		return err
+	}
+	defer producer.Close()
+	adm := kadm.NewClient(producer)
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err = kafka.EnsureTopics(tctx, adm)
+	cancel()
+	if err != nil {
+		return err
+	}
+
+	prov := apisunat.New(cfg.APISUNATBaseURL, cfg.APISUNATPersonaID, cfg.APISUNATPersonaToken, nil)
+	if err := handler.VerificarSeries(ctx, repo, prov); err != nil {
+		return err
+	}
+
+	hub := &handler.Hub{}
+	proc := &kafka.Processor{Store: repo, Provider: prov, Ladder: kafka.NewLadder(cfg.RetryDelays), Notify: hub.Publish}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		(&kafka.Relay{Repo: repo, Client: producer}).Run(ctx)
+	}()
+	for _, c := range kafka.Consumidores(cfg.KafkaBrokers, proc, producer) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := c.Run(ctx); err != nil {
+				slog.Error("consumidor kafka detenido", "group", c.Group, "err", err)
+				stop() // sin un consumidor los CPE quedarían encolados sin aviso
+			}
+		}()
+	}
+
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           handler.New(cfg, repo, prov, hub, adm).Routes(),
+		ReadHeaderTimeout: 10 * time.Second, // sin WriteTimeout: cortaría el stream SSE
+	}
+	srv.RegisterOnShutdown(hub.Close)
+	errc := make(chan error, 1)
+	go func() {
+		slog.Info("api escuchando", "addr", cfg.HTTPAddr, "ambiente", cfg.APISUNATEnv)
+		errc <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err = <-errc:
+		stop()
+	case <-ctx.Done():
+	}
+	slog.Info("apagando")
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if serr := srv.Shutdown(sctx); serr != nil {
+		slog.Error("shutdown http", "err", serr)
+	}
+	wg.Wait()
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
+}
