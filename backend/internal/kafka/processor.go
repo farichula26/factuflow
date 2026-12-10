@@ -66,10 +66,16 @@ func (p *Processor) Handle(ctx context.Context, env Envelope) (Next, error) {
 }
 
 func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante) (Next, error) {
-	if c.Estado != domain.EstadoEncolado && c.Estado != domain.EstadoEnviando {
-		return Next{}, nil // duplicado (at-least-once): ya se envió o ya terminó
-	}
 	now, nivel := p.now(), p.Ladder.nivel(env)
+	if c.Estado == domain.EstadoPendiente && c.ProviderDocumentID != "" {
+		// Reentrega tras caer entre la transición a PENDIENTE y publicar el poll: se reprograma el poll.
+		// Una cadena de poll extra es inocua (poll sobre un CPE que ya no está PENDIENTE no hace nada).
+		// FirstPollAt=now porque Obtener no expone primer_poll_at: el tope de MaxPoll se reinicia en este caso raro.
+		return Next{Topic: p.Ladder.Topics[0], Env: Envelope{ComprobanteID: c.ID, Op: "poll", NotBefore: now.Add(p.Ladder.Delays[0]), FirstPollAt: &now}}, nil
+	}
+	if c.Estado != domain.EstadoEncolado && c.Estado != domain.EstadoEnviando {
+		return Next{}, nil // duplicado (at-least-once): ya terminó o fue editado
+	}
 	fileName, body, err := p.Store.DocumentBody(ctx, c.ID)
 	if err != nil {
 		return Next{}, fmt.Errorf("documentBody %s: %w", c.ID, err)

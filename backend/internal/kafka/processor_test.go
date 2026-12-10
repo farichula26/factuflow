@@ -346,7 +346,7 @@ func TestProcessorConDocumentIDNoReenvia(t *testing.T) {
 }
 
 func TestProcessorIgnoraMensajeDuplicado(t *testing.T) {
-	for _, e := range []domain.Estado{domain.EstadoPendiente, domain.EstadoAceptado, domain.EstadoError} {
+	for _, e := range []domain.Estado{domain.EstadoAceptado, domain.EstadoRechazado, domain.EstadoError} { // PENDIENTE reprograma el poll: ver TestProcessorSendSobrePendienteReprogramaPoll
 		t.Run(string(e), func(t *testing.T) {
 			st, pv := newFakeStore(e), mock.New()
 			p, _ := newProcessor(st, pv)
@@ -478,4 +478,23 @@ func TestProcessorRechazo1033Adopta(t *testing.T) {
 			t.Fatalf("intento = %+v", last)
 		}
 	})
+}
+
+// Reentrega del send tras caer entre Handle (ya PENDIENTE) y publicar el poll: sin reprogramar, nadie haría poll.
+func TestProcessorSendSobrePendienteReprogramaPoll(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoPendiente), mock.New()
+	st.c.ProviderDocumentID = "mock-1"
+	pv := &spy{Mock: m}
+	p, _ := newProcessor(st, pv)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 0 || pv.finds != 0 || len(st.intentos) != 0 || st.c.Estado != domain.EstadoPendiente {
+		t.Fatalf("sends=%d finds=%d intentos=%v estado=%s", len(m.Sends), pv.finds, st.intentos, st.c.Estado)
+	}
+	if n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" || n.Env.Attempt != 0 || n.Env.ComprobanteID != "c1" ||
+		!n.Env.NotBefore.Equal(t0.Add(time.Minute)) || n.Env.FirstPollAt == nil || !n.Env.FirstPollAt.Equal(t0) {
+		t.Fatalf("next = %+v", n)
+	}
 }
