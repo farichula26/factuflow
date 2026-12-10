@@ -1,0 +1,243 @@
+{
+  "cbc:UBLVersionID": {
+    "_text": "2.1"
+  },
+  "cbc:CustomizationID": {
+    "_text": "2.0"
+  },
+  "cbc:ID": {
+    "_text": "FD01-00000001"
+  },
+  "cbc:IssueDate": {
+    "_text": "2026-12-09"
+  },
+  "cbc:Note": [
+    {
+      "_attributes": {
+        "languageLocaleID": "1000"
+      },
+      "_text": "ONCE CON 80/100 SOLES"
+    }
+  ],
+  "cbc:DocumentCurrencyCode": {
+    "_text": "PEN"
+  },
+  "cac:DiscrepancyResponse": {
+    "cbc:ReferenceID": {
+      "_text": "F001-00000002"
+    },
+    "cbc:ResponseCode": {
+      "_text": "02"
+    },
+    "cbc:Description": {
+      "_text": "Aumento en el valor"
+    }
+  },
+  "cac:BillingReference": {
+    "cac:InvoiceDocumentReference": {
+      "cbc:ID": {
+        "_text": "F001-00000002"
+      },
+      "cbc:DocumentTypeCode": {
+        "_text": "01"
+      }
+    }
+  },
+  "cac:AccountingSupplierParty": {
+    "cac:Party": {
+      "cac:PartyIdentification": {
+        "cbc:ID": {
+          "_attributes": {
+            "schemeID": "6"
+          },
+          "_text": "15000000000"
+        }
+      },
+      "cac:PartyLegalEntity": {
+        "cbc:RegistrationName": {
+          "_text": "Somos Fantasmas"
+        },
+        "cac:RegistrationAddress": {
+          "cbc:ID": {
+            "_text": "150101"
+          },
+          "cbc:AddressTypeCode": {
+            "_text": "0000"
+          },
+          "cac:AddressLine": {
+            "cbc:Line": {
+              "_text": "Jr. LOS FANTASMAS 67"
+            }
+          },
+          "cac:Country": {
+            "cbc:IdentificationCode": {
+              "_text": "PE"
+            }
+          }
+        }
+      }
+    }
+  },
+  "cac:AccountingCustomerParty": {
+    "cac:Party": {
+      "cac:PartyIdentification": {
+        "cbc:ID": {
+          "_attributes": {
+            "schemeID": "6"
+          },
+          "_text": "20100066603"
+        }
+      },
+      "cac:PartyLegalEntity": {
+        "cbc:RegistrationName": {
+          "_text": "CLIENTE DE PRUEBA S.A.C."
+        }
+      }
+    }
+  },
+  "cac:TaxTotal": {
+    "cbc:TaxAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "1.80"
+    },
+    "cac:TaxSubtotal": [
+      {
+        "cbc:TaxableAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "10.00"
+        },
+        "cbc:TaxAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "1.80"
+        },
+        "cac:TaxCategory": {
+          "cac:TaxScheme": {
+            "cbc:ID": {
+              "_text": "1000"
+            },
+            "cbc:Name": {
+              "_text": "IGV"
+            },
+            "cbc:TaxTypeCode": {
+              "_text": "VAT"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "cac:RequestedMonetaryTotal": {
+    "cbc:LineExtensionAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "10.00"
+    },
+    "cbc:TaxInclusiveAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "11.80"
+    },
+    "cbc:PayableAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "11.80"
+    }
+  },
+  "cac:DebitNoteLine": [
+    {
+      "cbc:ID": {
+        "_text": "1"
+      },
+      "cbc:DebitedQuantity": {
+        "_attributes": {
+          "unitCode": "NIU"
+        },
+        "_text": "1"
+      },
+      "cbc:LineExtensionAmount": {
+        "_attributes": {
+          "currencyID": "PEN"
+        },
+        "_text": "10.00"
+      },
+      "cac:PricingReference": {
+        "cac:AlternativeConditionPrice": {
+          "cbc:PriceAmount": {
+            "_attributes": {
+              "currencyID": "PEN"
+            },
+            "_text": "11.80"
+          },
+          "cbc:PriceTypeCode": {
+            "_text": "01"
+          }
+        }
+      },
+      "cac:TaxTotal": {
+        "cbc:TaxAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "1.80"
+        },
+        "cac:TaxSubtotal": [
+          {
+            "cbc:TaxableAmount": {
+              "_attributes": {
+                "currencyID": "PEN"
+              },
+              "_text": "10.00"
+            },
+            "cbc:TaxAmount": {
+              "_attributes": {
+                "currencyID": "PEN"
+              },
+              "_text": "1.80"
+            },
+            "cac:TaxCategory": {
+              "cbc:Percent": {
+                "_text": "18.00"
+              },
+              "cbc:TaxExemptionReasonCode": {
+                "_text": "10"
+              },
+              "cac:TaxScheme": {
+                "cbc:ID": {
+                  "_text": "1000"
+                },
+                "cbc:Name": {
+                  "_text": "IGV"
+                },
+                "cbc:TaxTypeCode": {
+                  "_text": "VAT"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cac:Item": {
+        "cbc:Description": {
+          "_text": "AUMENTO EN EL VALOR"
+        }
+      },
+      "cac:Price": {
+        "cbc:PriceAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "10.00"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,314 @@
+{
+  "cbc:UBLVersionID": {
+    "_text": "2.1"
+  },
+  "cbc:CustomizationID": {
+    "_text": "2.0"
+  },
+  "cbc:ID": {
+    "_text": "F001-00000005"
+  },
+  "cbc:IssueDate": {
+    "_text": "2026-12-09"
+  },
+  "cbc:InvoiceTypeCode": {
+    "_attributes": {
+      "listID": "1001"
+    },
+    "_text": "01"
+  },
+  "cbc:Note": [
+    {
+      "_attributes": {
+        "languageLocaleID": "1000"
+      },
+      "_text": "MIL CIENTO OCHENTA CON 00/100 SOLES"
+    },
+    {
+      "_attributes": {
+        "languageLocaleID": "2006"
+      },
+      "_text": "Operación sujeta a detracción"
+    }
+  ],
+  "cbc:DocumentCurrencyCode": {
+    "_text": "PEN"
+  },
+  "cac:AccountingSupplierParty": {
+    "cac:Party": {
+      "cac:PartyIdentification": {
+        "cbc:ID": {
+          "_attributes": {
+            "schemeID": "6"
+          },
+          "_text": "15000000000"
+        }
+      },
+      "cac:PartyLegalEntity": {
+        "cbc:RegistrationName": {
+          "_text": "Somos Fantasmas"
+        },
+        "cac:RegistrationAddress": {
+          "cbc:ID": {
+            "_text": "150101"
+          },
+          "cbc:AddressTypeCode": {
+            "_text": "0000"
+          },
+          "cac:AddressLine": {
+            "cbc:Line": {
+              "_text": "Jr. LOS FANTASMAS 67"
+            }
+          },
+          "cac:Country": {
+            "cbc:IdentificationCode": {
+              "_text": "PE"
+            }
+          }
+        }
+      }
+    }
+  },
+  "cac:AccountingCustomerParty": {
+    "cac:Party": {
+      "cac:PartyIdentification": {
+        "cbc:ID": {
+          "_attributes": {
+            "schemeID": "6"
+          },
+          "_text": "20100066603"
+        }
+      },
+      "cac:PartyLegalEntity": {
+        "cbc:RegistrationName": {
+          "_text": "CLIENTE DE PRUEBA S.A.C."
+        }
+      }
+    }
+  },
+  "cac:PaymentMeans": {
+    "cbc:ID": {
+      "_text": "Detraccion"
+    },
+    "cbc:PaymentMeansCode": {
+      "_text": "001"
+    },
+    "cac:PayeeFinancialAccount": {
+      "cbc:ID": {
+        "_text": "00-000-000000"
+      }
+    }
+  },
+  "cac:PaymentTerms": [
+    {
+      "cbc:ID": {
+        "_text": "Detraccion"
+      },
+      "cbc:PaymentMeansID": {
+        "_text": "037"
+      },
+      "cbc:PaymentPercent": {
+        "_text": "12.00"
+      },
+      "cbc:Amount": {
+        "_attributes": {
+          "currencyID": "PEN"
+        },
+        "_text": "142.00"
+      }
+    },
+    {
+      "cbc:ID": {
+        "_text": "FormaPago"
+      },
+      "cbc:PaymentMeansID": {
+        "_text": "Credito"
+      },
+      "cbc:Amount": {
+        "_attributes": {
+          "currencyID": "PEN"
+        },
+        "_text": "1038.00"
+      }
+    },
+    {
+      "cbc:ID": {
+        "_text": "FormaPago"
+      },
+      "cbc:PaymentMeansID": {
+        "_text": "Cuota001"
+      },
+      "cbc:Amount": {
+        "_attributes": {
+          "currencyID": "PEN"
+        },
+        "_text": "500.00"
+      },
+      "cbc:PaymentDueDate": {
+        "_text": "2027-01-08"
+      }
+    },
+    {
+      "cbc:ID": {
+        "_text": "FormaPago"
+      },
+      "cbc:PaymentMeansID": {
+        "_text": "Cuota002"
+      },
+      "cbc:Amount": {
+        "_attributes": {
+          "currencyID": "PEN"
+        },
+        "_text": "538.00"
+      },
+      "cbc:PaymentDueDate": {
+        "_text": "2027-02-07"
+      }
+    }
+  ],
+  "cac:TaxTotal": {
+    "cbc:TaxAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "180.00"
+    },
+    "cac:TaxSubtotal": [
+      {
+        "cbc:TaxableAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "1000.00"
+        },
+        "cbc:TaxAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "180.00"
+        },
+        "cac:TaxCategory": {
+          "cac:TaxScheme": {
+            "cbc:ID": {
+              "_text": "1000"
+            },
+            "cbc:Name": {
+              "_text": "IGV"
+            },
+            "cbc:TaxTypeCode": {
+              "_text": "VAT"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "cac:LegalMonetaryTotal": {
+    "cbc:LineExtensionAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "1000.00"
+    },
+    "cbc:TaxInclusiveAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "1180.00"
+    },
+    "cbc:PayableAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "1180.00"
+    }
+  },
+  "cac:InvoiceLine": [
+    {
+      "cbc:ID": {
+        "_text": "1"
+      },
+      "cbc:InvoicedQuantity": {
+        "_attributes": {
+          "unitCode": "NIU"
+        },
+        "_text": "1"
+      },
+      "cbc:LineExtensionAmount": {
+        "_attributes": {
+          "currencyID": "PEN"
+        },
+        "_text": "1000.00"
+      },
+      "cac:PricingReference": {
+        "cac:AlternativeConditionPrice": {
+          "cbc:PriceAmount": {
+            "_attributes": {
+              "currencyID": "PEN"
+            },
+            "_text": "1180.00"
+          },
+          "cbc:PriceTypeCode": {
+            "_text": "01"
+          }
+        }
+      },
+      "cac:TaxTotal": {
+        "cbc:TaxAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "180.00"
+        },
+        "cac:TaxSubtotal": [
+          {
+            "cbc:TaxableAmount": {
+              "_attributes": {
+                "currencyID": "PEN"
+              },
+              "_text": "1000.00"
+            },
+            "cbc:TaxAmount": {
+              "_attributes": {
+                "currencyID": "PEN"
+              },
+              "_text": "180.00"
+            },
+            "cac:TaxCategory": {
+              "cbc:Percent": {
+                "_text": "18.00"
+              },
+              "cbc:TaxExemptionReasonCode": {
+                "_text": "10"
+              },
+              "cac:TaxScheme": {
+                "cbc:ID": {
+                  "_text": "1000"
+                },
+                "cbc:Name": {
+                  "_text": "IGV"
+                },
+                "cbc:TaxTypeCode": {
+                  "_text": "VAT"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cac:Item": {
+        "cbc:Description": {
+          "_text": "SERVICIO SUJETO A DETRACCION"
+        }
+      },
+      "cac:Price": {
+        "cbc:PriceAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "1000.00"
+        }
+      }
+    }
+  ]
+}

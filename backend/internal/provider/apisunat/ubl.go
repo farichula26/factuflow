@@ -57,12 +57,9 @@ func txt(s string, attrs ...string) obj {
 
 func monto(d decimal.Decimal, moneda string) obj { return txt(d.StringFixed(2), "currencyID", moneda) }
 
-// num escribe al menos 2 decimales, más si el valor los tiene (precios unitarios hasta 10).
+// num escribe entre 2 y 10 decimales según los que tenga el valor (precios unitarios hasta 10).
 func num(d decimal.Decimal) string {
-	if d.Exponent() < -2 {
-		return d.String()
-	}
-	return d.StringFixed(2)
+	return d.StringFixed(int32(min(max(2, -d.Exponent()), 10)))
 }
 
 type esquema struct{ id, nombre, tipo string }
@@ -88,11 +85,35 @@ func descuento(codigo string, m, base decimal.Decimal, moneda string) obj {
 	}
 }
 
-// BuildDocumentBody arma el documentBody UBL 2.1 (Invoice) para sendBill. Los totales del
-// documento salen de t (nunca de sumar líneas: el descuento global se aplica sobre la base).
+// raiz: nombres que cambian entre Invoice, CreditNote y DebitNote (APISUNAT elige la raíz por el tipo del fileName).
+var raiz = map[domain.TipoComprobante]struct{ linea, cantidad, total string }{
+	domain.TipoFactura:     {"cac:InvoiceLine", "cbc:InvoicedQuantity", "cac:LegalMonetaryTotal"},
+	domain.TipoBoleta:      {"cac:InvoiceLine", "cbc:InvoicedQuantity", "cac:LegalMonetaryTotal"},
+	domain.TipoNotaCredito: {"cac:CreditNoteLine", "cbc:CreditedQuantity", "cac:LegalMonetaryTotal"},
+	domain.TipoNotaDebito:  {"cac:DebitNoteLine", "cbc:DebitedQuantity", "cac:RequestedMonetaryTotal"},
+}
+
+// cargo arma un cac:AllowanceCharge de documento sobre el total (62 retención, 51-53 percepción).
+func cargo(esCargo bool, codigo string, porcentaje, m, base decimal.Decimal, moneda string) obj {
+	return obj{
+		{"cbc:ChargeIndicator", txt(fmt.Sprint(esCargo))},
+		{"cbc:AllowanceChargeReasonCode", txt(codigo)},
+		{"cbc:MultiplierFactorNumeric", txt(num(porcentaje.Shift(-2)))},
+		{"cbc:Amount", monto(m, moneda)},
+		{"cbc:BaseAmount", monto(base, moneda)},
+	}
+}
+
+// BuildDocumentBody arma el documentBody UBL 2.1 (Invoice, CreditNote o DebitNote) para sendBill.
+// Los totales del documento salen de t (nunca de sumar líneas: el descuento global se aplica sobre la base).
 func BuildDocumentBody(c domain.Comprobante, t domain.Totales, e Emisor) ([]byte, error) {
-	if c.Tipo != domain.TipoFactura && c.Tipo != domain.TipoBoleta {
+	r, ok := raiz[c.Tipo]
+	if !ok {
 		return nil, fmt.Errorf("tipo %s no soportado por el mapper", c.Tipo)
+	}
+	nota := c.Tipo == domain.TipoNotaCredito || c.Tipo == domain.TipoNotaDebito
+	if nota && c.Referencia == nil {
+		return nil, errors.New("nota sin documento referenciado")
 	}
 	if len(t.Lineas) != len(c.Items) {
 		return nil, errors.New("totales no corresponden a los ítems")
@@ -109,10 +130,36 @@ func BuildDocumentBody(c domain.Comprobante, t domain.Totales, e Emisor) ([]byte
 		{"cbc:CustomizationID", txt("2.0")},
 		{"cbc:ID", txt(fmt.Sprintf("%s-%08d", c.Serie, c.Correlativo))},
 		{"cbc:IssueDate", txt(c.FechaEmision.Format("2006-01-02"))},
-		{"cbc:InvoiceTypeCode", txt(string(c.Tipo), "listID", c.TipoOperacion())},
-		{"cbc:Note", []obj{txt(MontoEnLetras(t.Total, m), "languageLocaleID", "1000")}},
-		{"cbc:DocumentCurrencyCode", txt(m)},
-		{"cac:AccountingSupplierParty", obj{{"cac:Party", obj{
+	}
+	if !nota {
+		doc = append(doc, kv{"cbc:InvoiceTypeCode", txt(string(c.Tipo), "listID", c.TipoOperacion())})
+	}
+	notas := []obj{txt(MontoEnLetras(t.Total, m), "languageLocaleID", "1000")}
+	if c.Detraccion != nil {
+		notas = append(notas, txt("Operación sujeta a detracción", "languageLocaleID", "2006"))
+	}
+	if c.Percepcion != nil {
+		notas = append(notas, txt("COMPROBANTE DE PERCEPCIÓN", "languageLocaleID", "2000"))
+	}
+	doc = append(doc, kv{"cbc:Note", notas}, kv{"cbc:DocumentCurrencyCode", txt(m)})
+	if nota {
+		ref := c.Referencia
+		refID := fmt.Sprintf("%s-%08d", ref.Serie, ref.Correlativo)
+		motivos := domain.MotivosNC
+		if c.Tipo == domain.TipoNotaDebito {
+			motivos = domain.MotivosND
+		}
+		desc := ref.MotivoDesc
+		if desc == "" {
+			desc = motivos[ref.MotivoCodigo]
+		}
+		doc = append(doc,
+			kv{"cac:DiscrepancyResponse", obj{{"cbc:ReferenceID", txt(refID)}, {"cbc:ResponseCode", txt(ref.MotivoCodigo)}, {"cbc:Description", txt(desc)}}},
+			kv{"cac:BillingReference", obj{{"cac:InvoiceDocumentReference", obj{{"cbc:ID", txt(refID)}, {"cbc:DocumentTypeCode", txt(string(ref.Tipo))}}}}},
+		)
+	}
+	doc = append(doc,
+		kv{"cac:AccountingSupplierParty", obj{{"cac:Party", obj{
 			{"cac:PartyIdentification", obj{{"cbc:ID", txt(e.RUC, "schemeID", "6")}}},
 			{"cac:PartyLegalEntity", obj{
 				{"cbc:RegistrationName", txt(e.RazonSocial)},
@@ -124,16 +171,64 @@ func BuildDocumentBody(c domain.Comprobante, t domain.Totales, e Emisor) ([]byte
 				}},
 			}},
 		}}}},
-		{"cac:AccountingCustomerParty", obj{{"cac:Party", obj{
+		kv{"cac:AccountingCustomerParty", obj{{"cac:Party", obj{
 			{"cac:PartyIdentification", obj{{"cbc:ID", txt(c.Cliente.NumDoc, "schemeID", c.Cliente.TipoDoc)}}},
 			{"cac:PartyLegalEntity", obj{{"cbc:RegistrationName", txt(c.Cliente.Nombre)}}},
 		}}}},
+	)
+
+	var terminos []obj
+	if d := c.Detraccion; d != nil {
+		medio := d.MedioPago
+		if medio == "" {
+			medio = "001" // cat. 59: depósito en cuenta
+		}
+		doc = append(doc, kv{"cac:PaymentMeans", obj{
+			{"cbc:ID", txt("Detraccion")},
+			{"cbc:PaymentMeansCode", txt(medio)},
+			{"cac:PayeeFinancialAccount", obj{{"cbc:ID", txt(d.CuentaBN)}}},
+		}})
+		terminos = append(terminos, obj{
+			{"cbc:ID", txt("Detraccion")},
+			{"cbc:PaymentMeansID", txt(d.Codigo)},
+			{"cbc:PaymentPercent", txt(num(d.Porcentaje))},
+			{"cbc:Amount", monto(t.Detraccion, "PEN")},
+		})
+	}
+	if c.Percepcion != nil {
+		terminos = append(terminos, obj{{"cbc:ID", txt("Percepcion")}, {"cbc:Amount", monto(t.TotalConPercepcion, "PEN")}})
 	}
 	if c.Tipo == domain.TipoFactura {
-		doc = append(doc, kv{"cac:PaymentTerms", []obj{{{"cbc:ID", txt("FormaPago")}, {"cbc:PaymentMeansID", txt("Contado")}}}})
+		if c.FormaPago == "Credito" {
+			terminos = append(terminos, obj{{"cbc:ID", txt("FormaPago")}, {"cbc:PaymentMeansID", txt("Credito")}, {"cbc:Amount", monto(t.NetoPendiente, m)}})
+			for i, q := range c.Cuotas {
+				terminos = append(terminos, obj{
+					{"cbc:ID", txt("FormaPago")},
+					{"cbc:PaymentMeansID", txt(fmt.Sprintf("Cuota%03d", i+1))},
+					{"cbc:Amount", monto(q.Monto, m)},
+					{"cbc:PaymentDueDate", txt(q.Vencimiento.Format("2006-01-02"))},
+				})
+			}
+		} else {
+			terminos = append(terminos, obj{{"cbc:ID", txt("FormaPago")}, {"cbc:PaymentMeansID", txt("Contado")}})
+		}
 	}
+	if len(terminos) > 0 {
+		doc = append(doc, kv{"cac:PaymentTerms", terminos})
+	}
+
+	var cargos []obj
 	if t.DescuentoGlobal.IsPositive() {
-		doc = append(doc, kv{"cac:AllowanceCharge", []obj{descuento("02", t.DescuentoGlobal, t.Gravada, m)}})
+		cargos = append(cargos, descuento("02", t.DescuentoGlobal, t.Gravada, m))
+	}
+	if c.Retencion != nil {
+		cargos = append(cargos, cargo(false, "62", c.Retencion.Porcentaje, t.Retencion, t.Total, m))
+	}
+	if p := c.Percepcion; p != nil {
+		cargos = append(cargos, cargo(true, p.Codigo, p.Porcentaje, t.Percepcion, t.Total, "PEN"))
+	}
+	if len(cargos) > 0 {
+		doc = append(doc, kv{"cac:AllowanceCharge", cargos})
 	}
 
 	var subtotales []obj
@@ -155,7 +250,7 @@ func BuildDocumentBody(c domain.Comprobante, t domain.Totales, e Emisor) ([]byte
 	}
 	doc = append(doc,
 		kv{"cac:TaxTotal", obj{{"cbc:TaxAmount", monto(t.IGV, m)}, {"cac:TaxSubtotal", subtotales}}},
-		kv{"cac:LegalMonetaryTotal", obj{
+		kv{r.total, obj{
 			{"cbc:LineExtensionAmount", monto(baseGravada.Add(t.Exonerada).Add(t.Inafecta), m)},
 			{"cbc:TaxInclusiveAmount", monto(t.Total, m)},
 			{"cbc:PayableAmount", monto(t.Total, m)},
@@ -174,7 +269,7 @@ func BuildDocumentBody(c domain.Comprobante, t domain.Totales, e Emisor) ([]byte
 		}
 		linea := obj{
 			{"cbc:ID", txt(fmt.Sprint(i + 1))},
-			{"cbc:InvoicedQuantity", txt(l.Cantidad.String(), "unitCode", unidad)},
+			{r.cantidad, txt(l.Cantidad.String(), "unitCode", unidad)},
 			{"cbc:LineExtensionAmount", monto(l.ValorVenta, m)},
 			{"cac:PricingReference", obj{{"cac:AlternativeConditionPrice", obj{
 				{"cbc:PriceAmount", txt(num(l.PrecioUnitario), "currencyID", m)},
@@ -202,7 +297,7 @@ func BuildDocumentBody(c domain.Comprobante, t domain.Totales, e Emisor) ([]byte
 		)
 		lineas = append(lineas, linea)
 	}
-	doc = append(doc, kv{"cac:InvoiceLine", lineas})
+	doc = append(doc, kv{r.linea, lineas})
 	return json.Marshal(doc)
 }
 

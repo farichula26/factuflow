@@ -170,6 +170,28 @@ func TestLastNumber(t *testing.T) {
 	}
 }
 
+func TestProduction(t *testing.T) {
+	body := `{"lastNumber":"00000001","production":false}`
+	_, c := newTS(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/personas/lastDocument" {
+			t.Errorf("ruta %s", r.URL.Path)
+		}
+		w.Write([]byte(body))
+	})
+	if p, err := c.Production(context.Background(), "01", "F001"); err != nil || p {
+		t.Fatalf("false: p=%v err=%v", p, err)
+	}
+	body = `{"lastNumber":"00000001","production":true}`
+	if p, err := c.Production(context.Background(), "01", "F001"); err != nil || !p {
+		t.Fatalf("true: p=%v err=%v", p, err)
+	}
+	// Sin el campo no se puede afirmar que es DESARROLLO: error.
+	body = `{"lastNumber":"00000001"}`
+	if _, err := c.Production(context.Background(), "01", "F001"); err == nil {
+		t.Fatal("sin production: se esperaba error")
+	}
+}
+
 func TestPDF(t *testing.T) {
 	_, c := newTS(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/documents/doc-1/getPDF/A4/F-1.pdf" {

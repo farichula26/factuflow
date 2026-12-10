@@ -36,8 +36,65 @@ func item(desc, cant, vu, desc2 string, af domain.Afectacion) domain.Item {
 
 var clienteRUC = domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "CLIENTE DE PRUEBA S.A.C."}
 
+var lima = time.FixedZone("PET", -5*3600)
+
+// cuotas arma cuotas que vencen a +30, +60… días de hoy (Lima).
+func cuotas(montos ...string) []domain.Cuota {
+	var cs []domain.Cuota
+	for i, m := range montos {
+		cs = append(cs, domain.Cuota{Numero: i + 1, Monto: d(m), Vencimiento: time.Now().In(lima).AddDate(0, 0, 30*(i+1))})
+	}
+	return cs
+}
+
+func servicio(desc string) []domain.Item {
+	return []domain.Item{item(desc, "1", "1000.00", "", domain.AfectacionGravado)}
+}
+
 // Los mismos casos se reconstruyen en ubl_test.go contra los fixtures.
 var casos = map[string]func() domain.Comprobante{
+	"credito_cuotas": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Credito", Cliente: clienteRUC,
+			Cuotas: cuotas("500.00", "680.00"), Items: servicio("SERVICIO AL CREDITO")}
+	},
+	"detraccion": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Credito", Cliente: clienteRUC,
+			// Cuenta BN ficticia: el sandbox no la valida contra el Banco de la Nación.
+			Detraccion: &domain.Detraccion{Codigo: "037", Porcentaje: d("12"), CuentaBN: "00-000-000000", MedioPago: "001"},
+			Cuotas:     cuotas("500.00", "538.00"), Items: servicio("SERVICIO SUJETO A DETRACCION")}
+	},
+	"retencion": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
+			Retencion: &domain.Retencion{Porcentaje: d("3")}, Items: servicio("SERVICIO SUJETO A RETENCION")}
+	},
+	"percepcion": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
+			Percepcion: &domain.Percepcion{Codigo: "51", Porcentaje: d("2")}, Items: servicio("PRODUCTO SUJETO A PERCEPCION")}
+	},
+	"nota_credito": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoNotaCredito, Serie: "FC01", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
+			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01"},
+			Items:      []domain.Item{item("PRODUCTO A", "2", "100.00", "", domain.AfectacionGravado), item("PRODUCTO B", "1", "50.00", "", domain.AfectacionGravado)}}
+	},
+	"nota_debito": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoNotaDebito, Serie: "FD01", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
+			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 2, MotivoCodigo: "02"},
+			Items:      []domain.Item{item("AUMENTO EN EL VALOR", "1", "10.00", "", domain.AfectacionGravado)}}
+	},
+	"cantidad_fraccional": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
+			Items: []domain.Item{item("PRODUCTO A GRANEL", "2.5", "33.333333", "", domain.AfectacionGravado)}}
+	},
+	"caracteres_xml": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado",
+			Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "A & B <S.A.C.>"},
+			Items:   []domain.Item{item("CAÑO PVC CODO 90°", "1", "10.00", "", domain.AfectacionGravado)}}
+	},
+	"boleta_sin_doc": func() domain.Comprobante {
+		return domain.Comprobante{Tipo: domain.TipoBoleta, Serie: "B001", Moneda: "PEN", FormaPago: "Contado",
+			Cliente: domain.Cliente{TipoDoc: "0", NumDoc: "-", Nombre: "CLIENTES VARIOS"},
+			Items:   []domain.Item{item("VENTA MENOR", "1", "50.00", "", domain.AfectacionGravado)}}
+	},
 	"factura_gravado_simple": func() domain.Comprobante {
 		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
 			Items: []domain.Item{item("PRODUCTO A", "2", "100.00", "", domain.AfectacionGravado), item("PRODUCTO B", "1", "50.00", "", domain.AfectacionGravado)}}
@@ -126,7 +183,6 @@ func main() {
 	}
 
 	c := build()
-	lima := time.FixedZone("PET", -5*3600)
 	c.FechaEmision = time.Now().In(lima)
 	c.Correlativo = *numero
 	if *dry && c.Correlativo == 0 {
@@ -136,6 +192,14 @@ func main() {
 		// El mismo URL sirve DESARROLLO y PRODUCCIÓN (lo decide el token): sin esto se emitiría un CPE real.
 		if env := get("APISUNAT_ENV"); env != "DESARROLLO" {
 			log.Fatalf("APISUNAT_ENV=%q: el sandbox solo envía con APISUNAT_ENV=DESARROLLO (use -dry para ver el body)", env)
+		}
+		// Segundo guard: el propio APISUNAT dice si el token es de producción.
+		prod, err := cl.Production(ctx, string(c.Tipo), c.Serie)
+		if err != nil {
+			log.Fatalf("production: %s", redact(err.Error()))
+		}
+		if prod {
+			log.Fatalf("APISUNAT reporta production=true para este token: abortado, el sandbox nunca emite CPE reales")
 		}
 		last, err := cl.LastNumber(ctx, string(c.Tipo), c.Serie)
 		if err != nil {

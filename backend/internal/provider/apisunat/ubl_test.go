@@ -37,6 +37,15 @@ func TestMontoEnLetras(t *testing.T) {
 	}
 }
 
+func TestNum(t *testing.T) {
+	for in, want := range map[string]string{"5": "5.00", "1.5": "1.50", "33.333333": "33.333333",
+		"2.500": "2.500", "1.123456789012": "1.1234567890"} {
+		if got := num(dec(in)); got != want {
+			t.Errorf("num(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
 func dec(s string) decimal.Decimal { return decimal.RequireFromString(s) }
 
 func item(desc, cant, vu, dscto string, af domain.Afectacion) domain.Item {
@@ -45,6 +54,17 @@ func item(desc, cant, vu, dscto string, af domain.Afectacion) domain.Item {
 		it.Descuento = dec(dscto)
 	}
 	return it
+}
+
+// cuotas vencen a +30 y +60 días de la emisión del envío ACEPTADO (2026-12-09).
+func cuotas(montos ...string) []domain.Cuota {
+	venc := []string{"2027-01-08", "2027-02-07"}
+	var cs []domain.Cuota
+	for i, m := range montos {
+		v, _ := time.Parse("2006-01-02", venc[i])
+		cs = append(cs, domain.Cuota{Numero: i + 1, Monto: dec(m), Vencimiento: v})
+	}
+	return cs
 }
 
 // Emisor del sandbox DESARROLLO (datos de prueba de APISUNAT, sin valor legal).
@@ -71,6 +91,36 @@ func TestBuildDocumentBody(t *testing.T) {
 		{"usd", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 3,
 			Moneda: "USD", TipoCambio: dec("3.750"), FormaPago: "Contado", Cliente: ruc,
 			Items: []domain.Item{item("PRODUCTO USD", "2", "50.00", "", g)}}},
+		{"credito_cuotas", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 4,
+			Moneda: "PEN", FormaPago: "Credito", Cliente: ruc, Cuotas: cuotas("500.00", "680.00"),
+			Items: []domain.Item{item("SERVICIO AL CREDITO", "1", "1000.00", "", g)}}},
+		{"detraccion", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 5,
+			Moneda: "PEN", FormaPago: "Credito", Cliente: ruc, Cuotas: cuotas("500.00", "538.00"),
+			Detraccion: &domain.Detraccion{Codigo: "037", Porcentaje: dec("12"), CuentaBN: "00-000-000000", MedioPago: "001"},
+			Items:      []domain.Item{item("SERVICIO SUJETO A DETRACCION", "1", "1000.00", "", g)}}},
+		{"retencion", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 6,
+			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc, Retencion: &domain.Retencion{Porcentaje: dec("3")},
+			Items: []domain.Item{item("SERVICIO SUJETO A RETENCION", "1", "1000.00", "", g)}}},
+		{"percepcion", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 7,
+			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc, Percepcion: &domain.Percepcion{Codigo: "51", Porcentaje: dec("2")},
+			Items: []domain.Item{item("PRODUCTO SUJETO A PERCEPCION", "1", "1000.00", "", g)}}},
+		{"nota_credito", "2026-12-09", domain.Comprobante{Tipo: domain.TipoNotaCredito, Serie: "FC01", Correlativo: 1,
+			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc,
+			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01"},
+			Items:      []domain.Item{item("PRODUCTO A", "2", "100.00", "", g), item("PRODUCTO B", "1", "50.00", "", g)}}},
+		{"nota_debito", "2026-12-09", domain.Comprobante{Tipo: domain.TipoNotaDebito, Serie: "FD01", Correlativo: 1,
+			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc,
+			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 2, MotivoCodigo: "02"},
+			Items:      []domain.Item{item("AUMENTO EN EL VALOR", "1", "10.00", "", g)}}},
+		{"cantidad_fraccional", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 8,
+			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc,
+			Items: []domain.Item{item("PRODUCTO A GRANEL", "2.5", "33.333333", "", g)}}},
+		{"caracteres_xml", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 9,
+			Moneda: "PEN", FormaPago: "Contado", Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "A & B <S.A.C.>"},
+			Items: []domain.Item{item("CAÑO PVC CODO 90°", "1", "10.00", "", g)}}},
+		{"boleta_sin_doc", "2026-12-09", domain.Comprobante{Tipo: domain.TipoBoleta, Serie: "B001", Correlativo: 2,
+			Moneda: "PEN", FormaPago: "Contado", Cliente: domain.Cliente{TipoDoc: "0", NumDoc: "-", Nombre: "CLIENTES VARIOS"},
+			Items: []domain.Item{item("VENTA MENOR", "1", "50.00", "", g)}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.nombre, func(t *testing.T) {

@@ -241,3 +241,18 @@ func (c *Client) LastNumber(ctx context.Context, tipo, serie string) (int, error
 }
 
 var _ provider.InvoicingProvider = (*Client)(nil)
+
+// Production lee el flag "production" de lastDocument: el mismo URL sirve DESARROLLO y
+// PRODUCCIÓN y solo el token decide. Si el campo falta devuelve error (no se puede asumir sandbox).
+func (c *Client) Production(ctx context.Context, tipo, serie string) (bool, error) {
+	var out struct {
+		Production *bool `json:"production"`
+	}
+	if err := c.postJSON(ctx, "/personas/lastDocument", map[string]any{"type": tipo, "serie": serie}, false, &out); err != nil {
+		return false, err
+	}
+	if out.Production == nil {
+		return false, errors.New("lastDocument sin campo production")
+	}
+	return *out.Production, nil
+}
