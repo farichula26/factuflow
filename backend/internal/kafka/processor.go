@@ -1,0 +1,230 @@
+package kafka
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/provider"
+	"github.com/farid/factuflow/internal/repository"
+)
+
+type Store interface {
+	Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error)
+	DocumentBody(ctx context.Context, id string) (string, []byte, error)
+	Transicionar(ctx context.Context, id string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error
+}
+
+var _ Store = (*repository.Repo)(nil)
+
+type Evento struct {
+	ComprobanteID, FileName string
+	Estado                  domain.Estado
+	Detalle                 string
+	At                      time.Time
+}
+
+type Processor struct {
+	Store    Store
+	Provider provider.InvoicingProvider
+	Ladder   Ladder
+	Now      func() time.Time
+	Notify   func(Evento)
+}
+
+// Handle procesa un Envelope. Devuelve error solo ante fallos de BD (el consumidor no hace commit y reintenta);
+// los errores del proveedor se resuelven con transiciones y reintentos por niveles.
+func (p *Processor) Handle(ctx context.Context, env Envelope) (Next, error) {
+	c, _, err := p.Store.Obtener(ctx, env.ComprobanteID)
+	if errors.Is(err, domain.ErrNoEncontrado) {
+		slog.Warn("envelope de comprobante inexistente; se descarta", "comprobante_id", env.ComprobanteID)
+		return Next{}, nil
+	}
+	if err != nil {
+		return Next{}, fmt.Errorf("obtener comprobante %s: %w", env.ComprobanteID, err)
+	}
+	switch env.Op {
+	case "send":
+		return p.send(ctx, env, c)
+	case "poll":
+		return p.poll(ctx, env, c)
+	}
+	slog.Warn("envelope con op desconocida; se descarta", "comprobante_id", env.ComprobanteID, "op", env.Op)
+	return Next{}, nil
+}
+
+func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante) (Next, error) {
+	if c.Estado != domain.EstadoEncolado && c.Estado != domain.EstadoEnviando {
+		return Next{}, nil // duplicado (at-least-once): ya se envió o ya terminó
+	}
+	now, nivel := p.now(), p.Ladder.nivel(env)
+	fileName, body, err := p.Store.DocumentBody(ctx, c.ID)
+	if err != nil {
+		return Next{}, fmt.Errorf("documentBody %s: %w", c.ID, err)
+	}
+	if c.ProviderDocumentID != "" { // el proveedor ya tiene el documento: no se reenvía
+		return p.pendiente(ctx, c.ID, fileName, c.ProviderDocumentID, nivel, now, 0)
+	}
+	// En ENVIANDO es un reintento o una reentrega tras caída: el Send previo pudo haber llegado.
+	verificar := env.Ambiguo || c.Estado == domain.EstadoEnviando
+	if c.Estado == domain.EstadoEncolado {
+		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "enviando"}
+		if ok, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEncolado}, domain.EstadoEnviando, repository.Cambios{}, in); !ok {
+			return Next{}, err
+		}
+	}
+
+	start := time.Now()
+	if verificar {
+		d, err := p.Provider.FindBySerieNumero(ctx, string(c.Tipo), c.Serie, c.Correlativo)
+		if err != nil { // sin poder verificar no se envía
+			in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "transitorio", Error: "verificar existencia: " + err.Error(), HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
+			return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
+		}
+		if d != nil {
+			return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start))
+		}
+	}
+
+	docID, err := p.Provider.Send(ctx, fileName, body, c.Cliente.Email)
+	in := repository.Intento{Op: "send", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
+	if err == nil {
+		return p.pendiente(ctx, c.ID, fileName, docID, nivel, now, in.DuracionMs)
+	}
+	in.Error = err.Error()
+	var rej *provider.RejectedError
+	if errors.As(err, &rej) {
+		in.Resultado = "rechazado"
+		set := repository.Cambios{Faults: jsonList([]string{rej.Detail})}
+		_, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEnviando}, domain.EstadoError, set, in)
+		return Next{}, err
+	}
+	var te *provider.TransientError
+	ambiguo := !errors.As(err, &te) || te.Ambiguo // error desconocido: asumir que pudo llegar
+	env.Ambiguo = env.Ambiguo || ambiguo
+	in.Resultado = "transitorio"
+	if ambiguo {
+		in.Resultado = "ambiguo"
+	}
+	return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
+}
+
+// pendiente guarda el documentID, pasa a PENDIENTE y programa el primer poll en el primer nivel.
+func (p *Processor) pendiente(ctx context.Context, id, fileName, docID, nivel string, now time.Time, ms int) (Next, error) {
+	in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "ok", DuracionMs: ms}
+	set := repository.Cambios{ProviderDocumentID: &docID, PrimerPollAt: &now}
+	desde := []domain.Estado{domain.EstadoEncolado, domain.EstadoEnviando}
+	if ok, err := p.transicionar(ctx, id, fileName, desde, domain.EstadoPendiente, set, in); !ok {
+		return Next{}, err
+	}
+	return Next{Topic: p.Ladder.Topics[0], Env: Envelope{ComprobanteID: id, Op: "poll", NotBefore: now.Add(p.Ladder.Delays[0]), FirstPollAt: &now}}, nil
+}
+
+func (p *Processor) poll(ctx context.Context, env Envelope, c domain.Comprobante) (Next, error) {
+	if c.Estado != domain.EstadoPendiente {
+		return Next{}, nil // duplicado: ya está final o fue reencolado
+	}
+	now, nivel := p.now(), p.Ladder.nivel(env)
+	if env.FirstPollAt == nil { // sin referencia no habría tope de MaxPoll
+		env.FirstPollAt = &now
+	}
+	fileName, _, err := p.Store.DocumentBody(ctx, c.ID)
+	if err != nil {
+		return Next{}, fmt.Errorf("documentBody %s: %w", c.ID, err)
+	}
+	start := time.Now()
+	d, err := p.Provider.Get(ctx, c.ProviderDocumentID)
+	in := repository.Intento{Op: "poll", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
+	if err != nil {
+		in.Resultado, in.Error = "transitorio", err.Error()
+		return p.reintentar(ctx, env, fileName, domain.EstadoPendiente, in, now)
+	}
+	switch d.Status {
+	case provider.Aceptado, provider.Rechazado, provider.Excepcion:
+		in.Resultado = strings.ToLower(string(d.Status))
+		set := repository.Cambios{XMLURL: ptr(d.XMLURL), CDRURL: ptr(d.CDRURL), Notas: jsonList(d.Notes), Faults: jsonList(d.Faults)}
+		_, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoPendiente}, domain.Estado(d.Status), set, in)
+		return Next{}, err
+	}
+	in.Resultado = "pendiente"
+	return p.reintentar(ctx, env, fileName, domain.EstadoPendiente, in, now)
+}
+
+// reintentar registra el intento quedándose en estado y programa el siguiente nivel, o pasa a DLQ si se agotó la escalera.
+func (p *Processor) reintentar(ctx context.Context, env Envelope, fileName string, estado domain.Estado, in repository.Intento, now time.Time) (Next, error) {
+	next := p.Ladder.After(env, now, in.Error)
+	a := estado
+	if next.Topic == p.Ladder.DLQ {
+		a, in.Resultado = domain.EstadoDLQ, "dlq"
+		if in.Error == "" {
+			in.Error = fmt.Sprintf("sigue %s tras %s de poll", estado, p.Ladder.MaxPoll)
+			next.Env.LastError = in.Error
+		}
+	}
+	if ok, err := p.transicionar(ctx, env.ComprobanteID, fileName, []domain.Estado{estado}, a, repository.Cambios{}, in); !ok {
+		return Next{}, err
+	}
+	return next, nil
+}
+
+// transicionar aplica la transición y notifica. ok=false sin error si el estado ya no era el esperado (duplicado o carrera).
+func (p *Processor) transicionar(ctx context.Context, id, fileName string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) (bool, error) {
+	in.ComprobanteID, in.CreatedAt = id, p.now()
+	if err := p.Store.Transicionar(ctx, id, desde, a, set, in); err != nil {
+		if errors.Is(err, domain.ErrEstadoInvalido) {
+			slog.Info("transición omitida: estado cambió", "comprobante_id", id, "a", a, "err", err)
+			return false, nil
+		}
+		return false, fmt.Errorf("transicionar %s a %s: %w", id, a, err)
+	}
+	if p.Notify != nil {
+		detalle := in.Resultado
+		if in.Error != "" {
+			detalle += ": " + in.Error
+		}
+		p.Notify(Evento{ComprobanteID: id, FileName: fileName, Estado: a, Detalle: detalle, At: in.CreatedAt})
+	}
+	return true, nil
+}
+
+func (p *Processor) now() time.Time {
+	if p.Now == nil {
+		return time.Now()
+	}
+	return p.Now()
+}
+
+func httpStatus(err error) int {
+	var rej *provider.RejectedError
+	var te *provider.TransientError
+	switch {
+	case errors.As(err, &rej):
+		return rej.HTTPStatus
+	case errors.As(err, &te):
+		return te.HTTPStatus
+	}
+	return 0
+}
+
+func msDesde(t time.Time) int { return int(time.Since(t).Milliseconds()) }
+
+func ptr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// jsonList devuelve nil para listas vacías, así COALESCE conserva lo que hubiera.
+func jsonList(s []string) []byte {
+	if len(s) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(s) // []string siempre serializa
+	return b
+}

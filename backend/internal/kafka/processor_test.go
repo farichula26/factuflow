@@ -1,0 +1,342 @@
+package kafka
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/provider"
+	"github.com/farid/factuflow/internal/provider/mock"
+	"github.com/farid/factuflow/internal/repository"
+)
+
+var t0 = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+func testLadder() Ladder {
+	return Ladder{
+		Topics:  [3]string{"cpe.retry.1m", "cpe.retry.5m", "cpe.retry.30m"},
+		Delays:  [3]time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute},
+		DLQ:     "cpe.dlq",
+		MaxPoll: 24 * time.Hour,
+	}
+}
+
+// fakeStore imita repository.Repo en memoria, incluida la verificación de estados de lockEstado.
+type fakeStore struct {
+	c        domain.Comprobante
+	fileName string
+	notas    []byte
+	faults   []byte
+	intentos []repository.Intento
+}
+
+func newFakeStore(estado domain.Estado) *fakeStore {
+	return &fakeStore{
+		c:        domain.Comprobante{ID: "c1", Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 7, Estado: estado},
+		fileName: "20123456789-01-F001-00000007",
+	}
+}
+
+func (s *fakeStore) Obtener(_ context.Context, id string) (domain.Comprobante, domain.Totales, error) {
+	if id != s.c.ID {
+		return domain.Comprobante{}, domain.Totales{}, domain.ErrNoEncontrado
+	}
+	return s.c, domain.Totales{}, nil
+}
+
+func (s *fakeStore) DocumentBody(_ context.Context, id string) (string, []byte, error) {
+	return s.fileName, []byte(`{}`), nil
+}
+
+func (s *fakeStore) Transicionar(_ context.Context, _ string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error {
+	cur := s.c.Estado
+	if (cur == domain.EstadoAceptado || cur == domain.EstadoRechazado) && a != cur {
+		return fmt.Errorf("final: %w", domain.ErrEstadoInvalido)
+	}
+	if !slices.Contains(desde, cur) {
+		return fmt.Errorf("estado %s: %w", cur, domain.ErrEstadoInvalido)
+	}
+	s.c.Estado = a
+	if set.ProviderDocumentID != nil {
+		s.c.ProviderDocumentID = *set.ProviderDocumentID
+	}
+	if set.XMLURL != nil {
+		s.c.XMLURL = *set.XMLURL
+	}
+	if set.CDRURL != nil {
+		s.c.CDRURL = *set.CDRURL
+	}
+	if set.Notas != nil {
+		s.notas = set.Notas
+	}
+	if set.Faults != nil {
+		s.faults = set.Faults
+	}
+	s.intentos = append(s.intentos, in)
+	return nil
+}
+
+// spy cuenta las llamadas a FindBySerieNumero sobre el mock.
+type spy struct {
+	*mock.Mock
+	finds int
+}
+
+func (s *spy) FindBySerieNumero(ctx context.Context, tipo, serie string, n int) (*provider.Documento, error) {
+	s.finds++
+	return s.Mock.FindBySerieNumero(ctx, tipo, serie, n)
+}
+
+func newProcessor(st Store, pv provider.InvoicingProvider) (*Processor, *[]Evento) {
+	var evs []Evento
+	return &Processor{Store: st, Provider: pv, Ladder: testLadder(), Now: func() time.Time { return t0 },
+		Notify: func(e Evento) { evs = append(evs, e) }}, &evs
+}
+
+func sendEnv() Envelope { return Envelope{ComprobanteID: "c1", Op: "send"} }
+
+func TestLadderAfter(t *testing.T) {
+	l := testLadder()
+	hace := func(d time.Duration) *time.Time { x := t0.Add(-d); return &x }
+	cases := []struct {
+		name      string
+		env       Envelope
+		topic     string
+		notBefore time.Time
+		attempt   int
+	}{
+		{"send attempt 0", Envelope{Op: "send", Attempt: 0}, "cpe.retry.1m", t0.Add(time.Minute), 1},
+		{"send attempt 1", Envelope{Op: "send", Attempt: 1}, "cpe.retry.5m", t0.Add(5 * time.Minute), 2},
+		{"send attempt 2", Envelope{Op: "send", Attempt: 2}, "cpe.retry.30m", t0.Add(30 * time.Minute), 3},
+		{"send attempt 3", Envelope{Op: "send", Attempt: 3}, "cpe.dlq", time.Time{}, 3},
+		{"poll 25h", Envelope{Op: "poll", Attempt: 1, FirstPollAt: hace(25 * time.Hour)}, "cpe.dlq", time.Time{}, 1},
+		{"poll 2h attempt 5", Envelope{Op: "poll", Attempt: 5, FirstPollAt: hace(2 * time.Hour)}, "cpe.retry.30m", t0.Add(30 * time.Minute), 6},
+		{"poll attempt 0", Envelope{Op: "poll", Attempt: 0, FirstPollAt: hace(time.Minute)}, "cpe.retry.5m", t0.Add(5 * time.Minute), 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := l.After(tc.env, t0, "boom")
+			if n.Topic != tc.topic {
+				t.Fatalf("topic = %q, want %q", n.Topic, tc.topic)
+			}
+			if n.Env.LastError != "boom" {
+				t.Errorf("LastError = %q", n.Env.LastError)
+			}
+			if tc.topic == "cpe.dlq" {
+				return
+			}
+			if !n.Env.NotBefore.Equal(tc.notBefore) || n.Env.Attempt != tc.attempt {
+				t.Errorf("NotBefore=%v Attempt=%d, want %v %d", n.Env.NotBefore, n.Env.Attempt, tc.notBefore, tc.attempt)
+			}
+		})
+	}
+}
+
+func TestProcessorSendOK(t *testing.T) {
+	st, pv := newFakeStore(domain.EstadoEncolado), mock.New()
+	p, evs := newProcessor(st, pv)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "mock-1" {
+		t.Fatalf("estado=%s docID=%q", st.c.Estado, st.c.ProviderDocumentID)
+	}
+	if n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" || n.Env.Attempt != 0 || !n.Env.NotBefore.Equal(t0.Add(time.Minute)) ||
+		n.Env.FirstPollAt == nil || !n.Env.FirstPollAt.Equal(t0) {
+		t.Fatalf("next = %+v", n)
+	}
+	last := st.intentos[len(st.intentos)-1]
+	if last.Op != "send" || last.Nivel != "emit" || last.Resultado != "ok" {
+		t.Errorf("intento = %+v", last)
+	}
+	if len(*evs) == 0 || (*evs)[len(*evs)-1].Estado != domain.EstadoPendiente || (*evs)[0].FileName != st.fileName {
+		t.Errorf("eventos = %+v", *evs)
+	}
+}
+
+func TestProcessorSendRechazado(t *testing.T) {
+	st, pv := newFakeStore(domain.EstadoEncolado), mock.New()
+	pv.FailSendN, pv.SendErr = 1, &provider.RejectedError{HTTPStatus: 400, Detail: "RUC del cliente inválido"}
+	p, _ := newProcessor(st, pv)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != (Next{}) || st.c.Estado != domain.EstadoError {
+		t.Fatalf("next=%+v estado=%s", n, st.c.Estado)
+	}
+	var faults []string
+	if err := json.Unmarshal(st.faults, &faults); err != nil || len(faults) != 1 || !strings.Contains(faults[0], "RUC del cliente inválido") {
+		t.Fatalf("faults=%s err=%v", st.faults, err)
+	}
+}
+
+func TestProcessorSendTransitorioHastaDLQ(t *testing.T) {
+	st, pv := newFakeStore(domain.EstadoEncolado), mock.New()
+	pv.FailSendN = 10
+	p, evs := newProcessor(st, pv)
+	env := sendEnv()
+	var n Next
+	for i := 0; i < 4; i++ {
+		var err error
+		if n, err = p.Handle(context.Background(), env); err != nil {
+			t.Fatal(err)
+		}
+		env = n.Env
+	}
+	if st.c.Estado != domain.EstadoDLQ || len(pv.Sends) != 4 || n.Topic != "cpe.dlq" || n.Env.LastError == "" {
+		t.Fatalf("estado=%s sends=%d next=%+v", st.c.Estado, len(pv.Sends), n)
+	}
+	var niveles []string
+	for _, in := range st.intentos {
+		niveles = append(niveles, in.Nivel+":"+in.Resultado)
+	}
+	want := []string{"emit:enviando", "emit:transitorio", "1m:transitorio", "5m:transitorio", "30m:dlq"}
+	if !slices.Equal(niveles, want) {
+		t.Errorf("intentos = %v, want %v", niveles, want)
+	}
+	if (*evs)[len(*evs)-1].Estado != domain.EstadoDLQ {
+		t.Errorf("último evento = %+v", (*evs)[len(*evs)-1])
+	}
+}
+
+func TestProcessorSendAmbiguoAdoptaDocumentoExistente(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	m.AmbiguousSendN = 1
+	pv := &spy{Mock: m}
+	p, _ := newProcessor(st, pv)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.c.Estado != domain.EstadoEnviando || n.Topic != "cpe.retry.1m" || !n.Env.Ambiguo || n.Env.Attempt != 1 {
+		t.Fatalf("tras 1er Handle: estado=%s next=%+v", st.c.Estado, n)
+	}
+	n, err = p.Handle(context.Background(), n.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 1 || pv.finds != 1 {
+		t.Fatalf("sends=%d finds=%d", len(m.Sends), pv.finds)
+	}
+	if st.c.Estado != domain.EstadoPendiente || st.c.ProviderDocumentID != "mock-1" || n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" {
+		t.Fatalf("estado=%s docID=%q next=%+v", st.c.Estado, st.c.ProviderDocumentID, n)
+	}
+}
+
+// Caída entre Send OK y el commit: el mensaje se reentrega con Attempt 0 y el CPE sigue ENVIANDO.
+func TestProcessorReentregaEnEnviandoNoReenvia(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEnviando), mock.New()
+	m.Docs["mock-1"] = provider.Documento{ID: "mock-1", Status: provider.Pendiente, FileName: "20123456789-01-F001-00000007"}
+	p, _ := newProcessor(st, m)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoPendiente || n.Env.Op != "poll" {
+		t.Fatalf("sends=%d estado=%s next=%+v", len(m.Sends), st.c.Estado, n)
+	}
+}
+
+func TestProcessorConDocumentIDNoReenvia(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	st.c.ProviderDocumentID = "mock-9"
+	p, _ := newProcessor(st, m)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoPendiente || n.Topic != "cpe.retry.1m" || n.Env.Op != "poll" {
+		t.Fatalf("sends=%d estado=%s next=%+v", len(m.Sends), st.c.Estado, n)
+	}
+}
+
+func TestProcessorIgnoraMensajeDuplicado(t *testing.T) {
+	for _, e := range []domain.Estado{domain.EstadoPendiente, domain.EstadoAceptado, domain.EstadoError} {
+		t.Run(string(e), func(t *testing.T) {
+			st, pv := newFakeStore(e), mock.New()
+			p, _ := newProcessor(st, pv)
+			n, err := p.Handle(context.Background(), sendEnv())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pv.Sends) != 0 || n != (Next{}) || st.c.Estado != e || len(st.intentos) != 0 {
+				t.Fatalf("sends=%d next=%+v estado=%s intentos=%v", len(pv.Sends), n, st.c.Estado, st.intentos)
+			}
+		})
+	}
+	t.Run("poll sobre ACEPTADO", func(t *testing.T) {
+		st, pv := newFakeStore(domain.EstadoAceptado), mock.New()
+		p, _ := newProcessor(st, pv)
+		n, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "poll"})
+		if err != nil || n != (Next{}) || len(st.intentos) != 0 {
+			t.Fatalf("err=%v next=%+v intentos=%v", err, n, st.intentos)
+		}
+	})
+}
+
+func pollSetup(seq ...provider.Status) (*fakeStore, *mock.Mock, *Processor) {
+	st, m := newFakeStore(domain.EstadoPendiente), mock.New()
+	st.c.ProviderDocumentID = "mock-1"
+	m.Docs["mock-1"] = provider.Documento{ID: "mock-1", FileName: st.fileName, XMLURL: "https://x/xml", CDRURL: "https://x/cdr",
+		Notes: []string{"nota 1"}, Faults: []string{"fault 1"}}
+	m.StatusSeq = seq
+	p, _ := newProcessor(st, m)
+	return st, m, p
+}
+
+func TestProcessorPollFinal(t *testing.T) {
+	st, _, p := pollSetup(provider.Pendiente, provider.Aceptado)
+	first := t0
+	env := Envelope{ComprobanteID: "c1", Op: "poll", FirstPollAt: &first}
+	n, err := p.Handle(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Topic != "cpe.retry.5m" || n.Env.Op != "poll" || n.Env.Attempt != 1 || st.c.Estado != domain.EstadoPendiente {
+		t.Fatalf("1er poll: next=%+v estado=%s", n, st.c.Estado)
+	}
+	n, err = p.Handle(context.Background(), n.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != (Next{}) || st.c.Estado != domain.EstadoAceptado || st.c.XMLURL != "https://x/xml" || st.c.CDRURL != "https://x/cdr" {
+		t.Fatalf("2º poll: next=%+v c=%+v", n, st.c)
+	}
+	if string(st.notas) != `["nota 1"]` {
+		t.Errorf("notas = %s", st.notas)
+	}
+	got := []string{st.intentos[0].Nivel + ":" + st.intentos[0].Resultado, st.intentos[1].Nivel + ":" + st.intentos[1].Resultado}
+	if !slices.Equal(got, []string{"1m:pendiente", "5m:aceptado"}) {
+		t.Errorf("intentos = %v", got)
+	}
+}
+
+func TestProcessorPollExcepcion(t *testing.T) {
+	st, _, p := pollSetup(provider.Excepcion)
+	n, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "poll"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != (Next{}) || st.c.Estado != domain.EstadoExcepcion || string(st.faults) != `["fault 1"]` {
+		t.Fatalf("next=%+v estado=%s faults=%s", n, st.c.Estado, st.faults)
+	}
+}
+
+func TestProcessorPollVenceADLQ(t *testing.T) {
+	st, _, p := pollSetup(provider.Pendiente)
+	first := t0.Add(-25 * time.Hour)
+	n, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "poll", Attempt: 40, FirstPollAt: &first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Topic != "cpe.dlq" || st.c.Estado != domain.EstadoDLQ {
+		t.Fatalf("next=%+v estado=%s", n, st.c.Estado)
+	}
+}
