@@ -291,10 +291,14 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]domain.Comprobante, int,
 }
 
 // lockEstado bloquea la fila y verifica que su estado esté en desde.
-func lockEstado(ctx context.Context, tx pgx.Tx, id string, desde []domain.Estado) error {
+// Los estados finales (ACEPTADO, RECHAZADO) solo admiten "transición" a sí mismos.
+func lockEstado(ctx context.Context, tx pgx.Tx, id string, desde []domain.Estado, a domain.Estado) error {
 	var cur string
 	if err := tx.QueryRow(ctx, `SELECT estado FROM comprobantes WHERE id=$1 FOR UPDATE`, id).Scan(&cur); err != nil {
 		return fmt.Errorf("bloquear comprobante %s: %w", id, notFound(err))
+	}
+	if (cur == string(domain.EstadoAceptado) || cur == string(domain.EstadoRechazado)) && string(a) != cur {
+		return fmt.Errorf("estado final %s: %w", cur, domain.ErrEstadoInvalido)
 	}
 	for _, d := range desde {
 		if string(d) == cur {
@@ -306,7 +310,7 @@ func lockEstado(ctx context.Context, tx pgx.Tx, id string, desde []domain.Estado
 
 func (r *Repo) Transicionar(ctx context.Context, id string, desde []domain.Estado, a domain.Estado, set Cambios, in Intento) error {
 	return r.inTx(ctx, func(tx pgx.Tx) error {
-		if err := lockEstado(ctx, tx, id, desde); err != nil {
+		if err := lockEstado(ctx, tx, id, desde, a); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado=$2,
@@ -319,10 +323,21 @@ func (r *Repo) Transicionar(ctx context.Context, id string, desde []domain.Estad
 	})
 }
 
+// reenviables restringe desde a {ERROR, EXCEPCION, DLQ}, sin importar lo que pase el llamador.
+func reenviables(desde []domain.Estado) []domain.Estado {
+	var out []domain.Estado
+	for _, d := range desde {
+		if d == domain.EstadoError || d == domain.EstadoExcepcion || d == domain.EstadoDLQ {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // Reencolar vuelve a ENCOLADO conservando el número y deja el mensaje en outbox.
 func (r *Repo) Reencolar(ctx context.Context, id string, desde []domain.Estado, outboxTopic string, payload []byte) error {
 	return r.inTx(ctx, func(tx pgx.Tx) error {
-		if err := lockEstado(ctx, tx, id, desde); err != nil {
+		if err := lockEstado(ctx, tx, id, reenviables(desde), domain.EstadoEncolado); err != nil {
 			return err
 		}
 		var fn string
@@ -343,7 +358,7 @@ func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t do
 		return err
 	}
 	return r.inTx(ctx, func(tx pgx.Tx) error {
-		if err := lockEstado(ctx, tx, id, []domain.Estado{domain.EstadoError, domain.EstadoExcepcion}); err != nil {
+		if err := lockEstado(ctx, tx, id, []domain.Estado{domain.EstadoError, domain.EstadoExcepcion}, domain.EstadoEncolado); err != nil {
 			return err
 		}
 		var prev []byte
@@ -355,12 +370,19 @@ func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t do
 		if c.TipoCambio.IsPositive() {
 			tc = &c.TipoCambio
 		}
+		var refTipo, refSerie, motCod, motDesc *string
+		var refCorr *int
+		if r := c.Referencia; r != nil {
+			rt := string(r.Tipo)
+			refTipo, refSerie, refCorr, motCod, motDesc = &rt, &r.Serie, &r.Correlativo, &r.MotivoCodigo, &r.MotivoDesc
+		}
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado='ENCOLADO', version=version+1, updated_at=now(), document_body=$2,
 			fecha_emision=$3, moneda=$4, cliente_tipo_doc=$5, cliente_num_doc=$6, cliente_nombre=$7, cliente_email=NULLIF($8,''),
 			gravada=$9, exonerada=$10, inafecta=$11, igv=$12, total=$13, descuento_global=$14, forma_pago=$15, tipo_cambio=$16,
-			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20, neto_pendiente=$21, total_con_percepcion=$22
+			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20, neto_pendiente=$21, total_con_percepcion=$22,
+			ref_tipo=$23, ref_serie=$24, ref_correlativo=$25, motivo_codigo=$26, motivo_desc=$27
 			WHERE id=$1`, id, body, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
-			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, t.DescuentoGlobal, c.FormaPago, tc, c.TipoOperacion(), det, ret, per, t.NetoPendiente, t.TotalConPercepcion); err != nil {
+			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, t.DescuentoGlobal, c.FormaPago, tc, c.TipoOperacion(), det, ret, per, t.NetoPendiente, t.TotalConPercepcion, refTipo, refSerie, refCorr, motCod, motDesc); err != nil {
 			return fmt.Errorf("actualizar comprobante: %w", err)
 		}
 		if err := guardarDetalle(ctx, tx, id, c, t); err != nil {

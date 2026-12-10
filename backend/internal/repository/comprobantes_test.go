@@ -176,13 +176,25 @@ func TestTransicionarEstadoInvalido(t *testing.T) {
 	r, pool := nuevoRepo(t)
 	ctx := context.Background()
 	c, tot := muestra()
-	out, _ := crear(r, c, tot)
+	out, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado, Cambios{}, Intento{Op: "envio"}); err != nil {
 		t.Fatal(err)
 	}
-	err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEnviando}, domain.EstadoError, Cambios{}, Intento{Op: "envio"})
+	err = r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEnviando}, domain.EstadoError, Cambios{}, Intento{Op: "envio"})
 	if !errors.Is(err, domain.ErrEstadoInvalido) {
 		t.Fatalf("err = %v", err)
+	}
+	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoAceptado}, domain.EstadoEnviando, Cambios{}, Intento{Op: "envio"}); !errors.Is(err, domain.ErrEstadoInvalido) {
+		t.Fatalf("salir de estado final: %v", err)
+	}
+	if err := r.Reencolar(ctx, out.ID, []domain.Estado{domain.EstadoAceptado}, "cpe.emit", []byte(`{}`)); !errors.Is(err, domain.ErrEstadoInvalido) {
+		t.Fatalf("reencolar ACEPTADO: %v", err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM outbox`); n != 1 {
+		t.Fatalf("outbox = %d", n)
 	}
 	var e string
 	_ = pool.QueryRow(ctx, `SELECT estado FROM comprobantes WHERE id=$1`, out.ID).Scan(&e)
@@ -198,7 +210,11 @@ func TestEditarYReencolar(t *testing.T) {
 	r, pool := nuevoRepo(t)
 	ctx := context.Background()
 	c, tot := muestra()
-	out, _ := crear(r, c, tot)
+	c.Referencia = &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 7, MotivoCodigo: "01", MotivoDesc: "viejo"}
+	out, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	body := []byte(`{"n":"nuevo"}`)
 	if err := r.Editar(ctx, out.ID, c, tot, body, "cpe.emit", []byte(`{}`)); !errors.Is(err, domain.ErrEstadoInvalido) {
 		t.Fatalf("editar en ENCOLADO: %v", err)
@@ -206,12 +222,29 @@ func TestEditarYReencolar(t *testing.T) {
 	if err := r.Transicionar(ctx, out.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, Intento{Op: "envio", Nivel: "1m", Error: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Editar(ctx, out.ID, c, tot, body, "cpe.emit", []byte(`{}`)); err != nil {
+	c2, t2 := c, tot
+	c2.Referencia = &domain.Referencia{Tipo: domain.TipoBoleta, Serie: "B001", Correlativo: 9, MotivoCodigo: "02", MotivoDesc: "nuevo"}
+	it := domain.Item{Descripcion: "Otro", Unidad: "NIU", Cantidad: d("1"), ValorUnitario: d("50"), Afectacion: domain.AfectacionGravado}
+	c2.Items = []domain.Item{it, it}
+	t2.Lineas = []domain.Linea{{Item: it, ValorVenta: d("50")}, {Item: it, ValorVenta: d("50")}}
+	if err := r.Editar(ctx, out.ID, c2, t2, body, "cpe.emit", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	g, _, _ := r.Obtener(ctx, out.ID)
+	g, _, err := r.Obtener(ctx, out.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if g.Correlativo != 1 || g.Version != 2 || g.Estado != domain.EstadoEncolado {
 		t.Fatalf("g = %+v", g)
+	}
+	if rf := g.Referencia; rf == nil || rf.Tipo != domain.TipoBoleta || rf.Serie != "B001" || rf.Correlativo != 9 || rf.MotivoCodigo != "02" || rf.MotivoDesc != "nuevo" {
+		t.Fatalf("referencia = %+v", g.Referencia)
+	}
+	if len(g.Items) != 2 || g.Items[0].Descripcion != "Otro" {
+		t.Fatalf("items = %+v", g.Items)
+	}
+	if _, b, err := r.DocumentBody(ctx, out.ID); err != nil || string(b) != `{"n": "nuevo"}` {
+		t.Fatalf("body = %s err=%v", b, err)
 	}
 	if n := count(t, pool, `SELECT count(*) FROM intentos WHERE op='edicion' AND body_previo->>'n'='1'`); n != 1 {
 		t.Fatalf("intento edicion con body previo = %d", n)
