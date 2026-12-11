@@ -722,3 +722,38 @@ func TestProcessorConEscaleraNoPausa(t *testing.T) {
 		t.Fatalf("poll: next=%+v err=%v intentos=%d", n, err, len(st2.intentos))
 	}
 }
+
+func TestProcessorRechazoGuardaCodigo(t *testing.T) {
+	st, pv := newFakeStore(domain.EstadoEncolado), mock.New()
+	pv.FailSendN, pv.SendErr = 1, &provider.RejectedError{HTTPStatus: 400, Detail: `{"code":"2017","message":"RUC"}`}
+	p, _ := newProcessor(st, pv)
+	if _, err := p.Handle(context.Background(), sendEnv()); err != nil {
+		t.Fatal(err)
+	}
+	u := st.intentos[len(st.intentos)-1]
+	if !slices.Equal(u.Codigos, []string{"2017"}) || !strings.Contains(string(u.SUNAT), "2017") {
+		t.Fatalf("intento = %+v sunat=%s", u, u.SUNAT)
+	}
+}
+
+func TestProcessorPollExcepcionGuardaCodigos(t *testing.T) {
+	st, m, p := pollSetup(provider.Pendiente, provider.Excepcion)
+	m.Docs["mock-1"] = provider.Documento{ID: "mock-1", FileName: st.fileName, Faults: []string{"3105: x"}, Notes: []string{"4252: y"}}
+	first := t0
+	n, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "poll", FirstPollAt: &first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.intentos[0].Codigos) != 0 || st.intentos[0].SUNAT != nil { // poll pendiente: sin códigos
+		t.Fatalf("pendiente = %+v", st.intentos[0])
+	}
+	if _, err := p.Handle(context.Background(), n.Env); err != nil {
+		t.Fatal(err)
+	}
+	u := st.intentos[len(st.intentos)-1]
+	var s struct{ Faults, Notas []string }
+	if err := json.Unmarshal(u.SUNAT, &s); err != nil || !slices.Equal(u.Codigos, []string{"3105", "4252"}) ||
+		!slices.Equal(s.Faults, []string{"3105: x"}) || !slices.Equal(s.Notas, []string{"4252: y"}) {
+		t.Fatalf("intento = %+v sunat=%s err=%v", u, u.SUNAT, err)
+	}
+}

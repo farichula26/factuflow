@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -142,6 +143,7 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 	}
 	if errors.As(err, &rej) {
 		in.Resultado = "rechazado"
+		in.Codigos, in.SUNAT = domain.CodigosSUNAT([]string{rej.Detail}), sunatJSON([]string{rej.Detail}, nil)
 		set := repository.Cambios{Faults: jsonList([]string{rej.Detail})}
 		_, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEnviando}, domain.EstadoError, set, in)
 		return Next{}, err
@@ -196,6 +198,8 @@ func (p *Processor) poll(ctx context.Context, env Envelope, c domain.Comprobante
 	switch d.Status {
 	case provider.Aceptado, provider.Rechazado, provider.Excepcion:
 		in.Resultado = strings.ToLower(string(d.Status))
+		in.Codigos = domain.CodigosSUNAT(append(slices.Clone(d.Faults), d.Notes...))
+		in.SUNAT = sunatJSON(d.Faults, d.Notes)
 		set := repository.Cambios{XMLURL: ptr(d.XMLURL), CDRURL: ptr(d.CDRURL), Notas: jsonList(d.Notes), Faults: jsonList(d.Faults)}
 		_, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoPendiente}, domain.Estado(d.Status), set, in)
 		return Next{}, err
@@ -303,6 +307,15 @@ func ptr(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// sunatJSON guarda en el intento los faults/notes tal como llegaron; nil si no hay ninguno.
+func sunatJSON(faults, notas []string) []byte {
+	if len(faults) == 0 && len(notas) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(map[string][]string{"faults": faults, "notas": notas}) // []string siempre serializa
+	return b
 }
 
 // jsonList devuelve nil para listas vacías, así COALESCE conserva lo que hubiera.
