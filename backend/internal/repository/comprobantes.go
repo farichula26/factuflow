@@ -185,7 +185,7 @@ var ErrIdempotente = errors.New("idempotency-key ya usada")
 const selectCols = `id::text, tipo, serie, correlativo, fecha_emision, moneda, COALESCE(tipo_cambio,0), cliente_tipo_doc, cliente_num_doc,
 	cliente_nombre, COALESCE(cliente_email,''), gravada, exonerada, inafecta, igv, total, descuento_global, forma_pago, estado,
 	COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), version,
-	ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc, detraccion, retencion, percepcion, COALESCE(neto_pendiente,0), COALESCE(total_con_percepcion,0), faults, notas`
+	ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc, detraccion, retencion, percepcion, COALESCE(neto_pendiente,0), COALESCE(total_con_percepcion,0), faults, notas, origen`
 
 func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error) {
 	var c domain.Comprobante
@@ -197,7 +197,7 @@ func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, doma
 	err := r.Pool.QueryRow(ctx, `SELECT `+selectCols+` FROM comprobantes WHERE id=$1`, id).Scan(
 		&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.TipoCambio, &c.Cliente.TipoDoc, &c.Cliente.NumDoc,
 		&c.Cliente.Nombre, &c.Cliente.Email, &t.Gravada, &t.Exonerada, &t.Inafecta, &t.IGV, &t.Total, &c.DescuentoGlobal, &c.FormaPago, &estado,
-		&c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Version, &refTipo, &refSerie, &refCorr, &motCod, &motDesc, &det, &ret, &per, &t.NetoPendiente, &t.TotalConPercepcion, &faults, &notas)
+		&c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Version, &refTipo, &refSerie, &refCorr, &motCod, &motDesc, &det, &ret, &per, &t.NetoPendiente, &t.TotalConPercepcion, &faults, &notas, &c.Origen)
 	if err != nil {
 		return c, t, fmt.Errorf("obtener comprobante %s: %w", id, notFound(err))
 	}

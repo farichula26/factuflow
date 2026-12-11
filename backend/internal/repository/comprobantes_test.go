@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -512,5 +513,34 @@ func TestLiberarLease(t *testing.T) {
 	}
 	if ok, err := r.Reclamar(ctx, cpe.ID, time.Hour); err != nil || !ok {
 		t.Fatalf("reclamo tras liberar: %v %v", ok, err)
+	}
+}
+
+func TestIntentoGuardaCodigosYSunat(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	c, tt := muestra()
+	c, err := crear(r, c, tt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Intento{Op: "send", Resultado: "rechazado", Codigos: []string{"2017"}, SUNAT: []byte(`{"faults":["2017: RUC"]}`)}
+	if err := r.Transicionar(ctx, c.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, in); err != nil {
+		t.Fatal(err)
+	}
+	is, err := r.Intentos(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := is[len(is)-1]
+	if !slices.Equal(u.Codigos, []string{"2017"}) || !strings.Contains(string(u.SUNAT), "2017: RUC") {
+		t.Fatalf("intento = %+v sunat=%s", u, u.SUNAT)
+	}
+	if len(is[0].Codigos) != 0 || is[0].SUNAT != nil { // el intento "crear" no trae códigos
+		t.Fatalf("crear = %+v", is[0])
+	}
+	got, _, err := r.Obtener(ctx, c.ID)
+	if err != nil || got.Origen != "ui" {
+		t.Fatalf("origen = %q err=%v", got.Origen, err)
 	}
 }

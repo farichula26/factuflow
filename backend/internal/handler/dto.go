@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -119,6 +120,9 @@ type IntentoDTO struct {
 	Error      string    `json:"error,omitempty"`
 	DuracionMs int       `json:"duracion_ms,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
+	Codigos    []string  `json:"codigos,omitempty"`
+	Faults     []string  `json:"faults,omitempty"`
+	Notas      []string  `json:"notas,omitempty"`
 }
 
 // CPEResponse es un comprobante; el listado omite ítems, totales e intentos.
@@ -151,6 +155,7 @@ type CPEResponse struct {
 	Faults          []string         `json:"faults,omitempty"`
 	Notas           []string         `json:"notas,omitempty"`
 	Reprocesos      int              `json:"reprocesos,omitempty"`
+	Origen          string           `json:"origen,omitempty"`
 }
 
 // fecha parsea "YYYY-MM-DD" como medianoche en Lima.
@@ -223,7 +228,7 @@ func (s *Server) resumen(c domain.Comprobante) CPEResponse {
 	r := CPEResponse{ID: c.ID, FileName: domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo), Tipo: string(c.Tipo),
 		Serie: c.Serie, Correlativo: c.Correlativo, FechaEmision: c.FechaEmision.Format(time.DateOnly), Moneda: c.Moneda,
 		Cliente: ClienteDTO{TipoDoc: c.Cliente.TipoDoc, NumDoc: c.Cliente.NumDoc, Nombre: c.Cliente.Nombre, Email: c.Cliente.Email},
-		Estado:  string(c.Estado), Version: c.Version,
+		Estado:  string(c.Estado), Version: c.Version, Origen: c.Origen,
 		TienePDF: c.ProviderDocumentID != "", TieneXML: c.XMLURL != "", TieneCDR: c.CDRURL != ""}
 	if c.TipoCambio.IsPositive() {
 		r.TipoCambio = &c.TipoCambio
@@ -256,8 +261,12 @@ func (s *Server) detalle(c domain.Comprobante, t domain.Totales, intentos []repo
 		r.Referencia = &ReferenciaDTO{Tipo: string(x.Tipo), Serie: x.Serie, Correlativo: x.Correlativo, MotivoCodigo: x.MotivoCodigo, MotivoDesc: x.MotivoDesc}
 	}
 	for _, i := range intentos {
+		var sunat struct{ Faults, Notas []string }
+		if i.SUNAT != nil {
+			_ = json.Unmarshal(i.SUNAT, &sunat) // lo escribe el processor como listas de strings; si no, se omite
+		}
 		r.Intentos = append(r.Intentos, IntentoDTO{Op: i.Op, Nivel: i.Nivel, Resultado: i.Resultado, HTTPStatus: i.HTTPStatus,
-			Error: i.Error, DuracionMs: i.DuracionMs, CreatedAt: i.CreatedAt})
+			Error: i.Error, DuracionMs: i.DuracionMs, CreatedAt: i.CreatedAt, Codigos: i.Codigos, Faults: sunat.Faults, Notas: sunat.Notas})
 	}
 	return r
 }

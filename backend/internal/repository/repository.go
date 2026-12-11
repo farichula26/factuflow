@@ -21,6 +21,8 @@ type Intento struct {
 	ComprobanteID, Op, Nivel, Resultado, Error string
 	HTTPStatus, DuracionMs                     int
 	CreatedAt                                  time.Time
+	Codigos                                    []string // códigos SUNAT del rechazo o del CDR
+	SUNAT                                      []byte   // {"faults":[...],"notas":[...]} tal como llegaron, o nil
 }
 
 type OutboxMsg struct {
@@ -67,9 +69,13 @@ func (r *Repo) inTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 }
 
 func insertIntento(ctx context.Context, tx pgx.Tx, id string, in Intento, bodyPrevio []byte) error {
-	_, err := tx.Exec(ctx, `INSERT INTO intentos (comprobante_id, op, nivel, resultado, http_status, error, duracion_ms, body_previo)
-		VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,0),NULLIF($6,''),NULLIF($7,0),$8)`,
-		id, in.Op, in.Nivel, in.Resultado, in.HTTPStatus, in.Error, in.DuracionMs, bodyPrevio)
+	var codigos []string
+	if len(in.Codigos) > 0 {
+		codigos = in.Codigos
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO intentos (comprobante_id, op, nivel, resultado, http_status, error, duracion_ms, body_previo, codigos, sunat)
+		VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,0),NULLIF($6,''),NULLIF($7,0),$8,$9,$10)`,
+		id, in.Op, in.Nivel, in.Resultado, in.HTTPStatus, in.Error, in.DuracionMs, bodyPrevio, codigos, in.SUNAT)
 	if err != nil {
 		return fmt.Errorf("insertar intento: %w", err)
 	}
@@ -93,7 +99,7 @@ func notFound(err error) error {
 
 func (r *Repo) Intentos(ctx context.Context, id string) ([]Intento, error) {
 	rows, err := r.Pool.Query(ctx, `SELECT comprobante_id::text, op, COALESCE(nivel::text,''), COALESCE(resultado,''),
-		COALESCE(http_status,0), COALESCE(error,''), COALESCE(duracion_ms,0), created_at
+		COALESCE(http_status,0), COALESCE(error,''), COALESCE(duracion_ms,0), created_at, COALESCE(codigos,'{}'), sunat
 		FROM intentos WHERE comprobante_id=$1 ORDER BY id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("listar intentos: %w", err)
@@ -102,7 +108,7 @@ func (r *Repo) Intentos(ctx context.Context, id string) ([]Intento, error) {
 	var out []Intento
 	for rows.Next() {
 		var i Intento
-		if err := rows.Scan(&i.ComprobanteID, &i.Op, &i.Nivel, &i.Resultado, &i.HTTPStatus, &i.Error, &i.DuracionMs, &i.CreatedAt); err != nil {
+		if err := rows.Scan(&i.ComprobanteID, &i.Op, &i.Nivel, &i.Resultado, &i.HTTPStatus, &i.Error, &i.DuracionMs, &i.CreatedAt, &i.Codigos, &i.SUNAT); err != nil {
 			return nil, fmt.Errorf("leer intento: %w", err)
 		}
 		out = append(out, i)

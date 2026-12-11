@@ -124,7 +124,7 @@ func TestFlujoCPE(t *testing.T) {
 	rec = do(t, s, http.MethodGet, "/api/cpe/"+id, "", ck)
 	var det map[string]any
 	decode(t, rec, &det)
-	if rec.Code != 200 || det["fecha_emision"] != "2026-12-09" || det["totales"] == nil || det["intentos"] == nil {
+	if rec.Code != 200 || det["fecha_emision"] != "2026-12-09" || det["totales"] == nil || det["intentos"] == nil || det["origen"] != "ui" {
 		t.Errorf("detalle: %d %s", rec.Code, rec.Body)
 	}
 	if it := det["items"].([]any)[0].(map[string]any); it["valor_unitario"] != "125" || it["descuento"] != "0.00" {
