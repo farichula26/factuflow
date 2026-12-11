@@ -309,7 +309,7 @@
 		</dl>
 
 		<!-- Volumen por estado y tasa de aceptación -->
-		<section class="surface-card p-4 sm:p-5" aria-labelledby="g-estados">
+		<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-estados">
 			<div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
 				<h2 id="g-estados" class="text-sm font-semibold text-[var(--ink-primary)]">Comprobantes por estado</h2>
 				<p class="text-xs text-[var(--ink-muted)]">
@@ -358,7 +358,7 @@
 
 		<div class="grid gap-4 lg:grid-cols-3">
 			<!-- Errores frecuentes -->
-			<section class="surface-card p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-errores">
+			<section class="surface-card min-w-0 p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-errores">
 				<h2 id="g-errores" class="text-sm font-semibold text-[var(--ink-primary)]">Errores y observaciones de SUNAT</h2>
 				{#if data.errores.length === 0}
 					<p class="mt-3 text-sm text-[var(--ink-muted)]">SUNAT no devolvió códigos de error ni observaciones en este rango.</p>
@@ -406,7 +406,7 @@
 			</section>
 
 			<!-- Tiempos y reintentos -->
-			<section class="surface-card p-4 sm:p-5" aria-labelledby="g-tiempos">
+			<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-tiempos">
 				<h2 id="g-tiempos" class="text-sm font-semibold text-[var(--ink-primary)]">Tiempos y reintentos</h2>
 				<dl class="pares mt-3">
 					<dt>Aceptación, mediana</dt>
@@ -429,7 +429,7 @@
 
 		<div class="grid gap-4 lg:grid-cols-3">
 			<!-- Comparación por origen / tipo / serie -->
-			<section class="surface-card p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-comparar">
+			<section class="surface-card min-w-0 p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-comparar">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<h2 id="g-comparar" class="text-sm font-semibold text-[var(--ink-primary)]">¿Quién genera más fallos?</h2>
 					<div class="segmentado" role="tablist" aria-label="Comparar por" tabindex="-1" onkeydown={teclasPestanas}>
@@ -467,7 +467,7 @@
 									<td>
 										<div class="flex items-center gap-2">
 											<span class="barra barra-ok" aria-hidden="true"><span style:width="{(t ?? 0) * 100}%"></span></span>
-											<span class="font-mono-num text-xs">{pct(t)}</span>
+											<span class="font-mono-num whitespace-nowrap text-xs">{pct(t)}</span>
 										</div>
 									</td>
 								</tr>
@@ -478,7 +478,7 @@
 			</section>
 
 			<!-- Caídas de APISUNAT -->
-			<section class="surface-card p-4 sm:p-5" aria-labelledby="g-caidas">
+			<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-caidas">
 				<h2 id="g-caidas" class="text-sm font-semibold text-[var(--ink-primary)]">Caídas de APISUNAT</h2>
 				{#if data.caidas.length === 0}
 					<p class="mt-3 text-sm text-[var(--ink-muted)]">APISUNAT respondió durante todo el rango.</p>
@@ -560,6 +560,7 @@
 		color: var(--ink-muted);
 	}
 	.indicadores dd {
+		white-space: nowrap;
 		margin-top: 0.15rem;
 		font-size: 1.5rem;
 		line-height: 1.2;

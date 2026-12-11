@@ -31,6 +31,14 @@ test('agrupa polls pendientes consecutivos', () => {
 	assert.equal(eventos[1].desdeAnteriorMs, 10_000);
 });
 
+test('transitorio conserva el error', () => {
+	const { eventos } = trazar({
+		estado: 'ENVIANDO',
+		intentos: [it(0, 'send', { resultado: 'transitorio', error: 'timeout', http_status: 503 })]
+	});
+	assert.equal(eventos[0].detalle, 'timeout · HTTP 503');
+});
+
 test('origen POS', () => {
 	const { eventos } = trazar({ estado: 'ENCOLADO', origen: 'caja-1', intentos: [it(0, 'crear')] });
 	assert.equal(eventos[0].titulo, 'Creado desde la integración caja-1');
@@ -49,7 +57,7 @@ test('rechazo con códigos', () => {
 	assert.equal(e.tono, 'error');
 	assert.deepEqual(e.codigos, ['2017']);
 	assert.deepEqual(e.mensajes, ['2017: RUC']);
-	assert.equal(e.detalle, 'rechazado · HTTP 400');
+	assert.equal(e.detalle, 'HTTP 400', 'el error crudo no se repite si SUNAT trae mensajes');
 });
 
 test('resumen', () => {

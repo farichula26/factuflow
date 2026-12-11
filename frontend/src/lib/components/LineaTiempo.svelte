@@ -7,7 +7,7 @@
 	const traza = $derived(trazar(cpe));
 
 	const hora = (iso: string) =>
-		new Date(iso).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+		new Date(iso).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 	const dia = (iso: string) => new Date(iso).toLocaleDateString('es-PE', { day: '2-digit', month: 'short' });
 
 	const puntos: Record<Tono, string> = {
@@ -28,7 +28,7 @@
 	<section aria-labelledby="traza-titulo">
 		<div class="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
 			<h3 id="traza-titulo" class="text-xs font-semibold text-[var(--ink-secondary)]">Trazabilidad</h3>
-			<p class="font-mono-num text-sm font-semibold text-[var(--ink-primary)]">{traza.resumen.texto}</p>
+			<p class="text-sm font-semibold text-[var(--ink-primary)]">{traza.resumen.texto}</p>
 		</div>
 
 		<ol class="traza">

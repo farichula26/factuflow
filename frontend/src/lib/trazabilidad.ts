@@ -83,9 +83,12 @@ export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos'>)
 			n++;
 		}
 		const [t, tono] = titulo(i, cpe.origen);
+		const mensajes = [...(i.faults ?? []), ...(i.notas ?? [])];
+		// Si SUNAT trajo mensajes, el error crudo del proveedor (el mismo detalle en JSON) no se repite.
+		const error = mensajes.length > 0 ? '' : i.error;
 		const detalle = esPendiente(i)
 			? `${n === 1 ? '1 consulta' : `${n} consultas`} · ${formatoDuracion(ms(ultimo.created_at) - ms(i.created_at))}`
-			: [i.error, i.http_status ? `HTTP ${i.http_status}` : '', i.duracion_ms ? `${i.duracion_ms} ms` : '']
+			: [error, i.http_status ? `HTTP ${i.http_status}` : '', i.duracion_ms ? `${i.duracion_ms} ms` : '']
 					.filter(Boolean)
 					.join(' · ') || undefined;
 		eventos.push({
@@ -93,7 +96,7 @@ export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos'>)
 			titulo: t,
 			detalle,
 			codigos: i.codigos ?? [],
-			mensajes: [...(i.faults ?? []), ...(i.notas ?? [])],
+			mensajes,
 			tono,
 			at: i.created_at,
 			desdeAnteriorMs: finAnterior === null ? 0 : ms(i.created_at) - finAnterior,
