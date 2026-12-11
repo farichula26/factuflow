@@ -26,3 +26,17 @@ func TestCodigosSUNAT(t *testing.T) {
 		}
 	}
 }
+
+func TestMensajeSUNAT(t *testing.T) {
+	cases := map[string]string{
+		`{"code":"2800","message":"Tipo de documento no permitido"}`: "2800: Tipo de documento no permitido",
+		`{"code":2017,"message":"RUC"}`:                              "2017: RUC",
+		"3105: El XML no contiene el tag":                             "3105: El XML no contiene el tag",
+		`{"foo":1}`:                                                   `{"foo":1}`,
+	}
+	for in, want := range cases {
+		if got := MensajeSUNAT(in); got != want {
+			t.Errorf("MensajeSUNAT(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

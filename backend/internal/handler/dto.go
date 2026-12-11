@@ -240,7 +240,7 @@ func (s *Server) detalle(c domain.Comprobante, t domain.Totales, intentos []repo
 	r := s.resumen(c)
 	dg, total := Monto(c.DescuentoGlobal), Monto(t.Total)
 	r.DescuentoGlobal, r.Total, r.FormaPago, r.Totales, r.Intentos = &dg, &total, c.FormaPago, totalesDTO(t), []IntentoDTO{}
-	r.Faults, r.Notas = c.Faults, c.Notas
+	r.Faults, r.Notas = domain.MensajesSUNAT(c.Faults), domain.MensajesSUNAT(c.Notas)
 	for _, it := range c.Items {
 		r.Items = append(r.Items, ItemDTO{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad,
 			ValorUnitario: it.ValorUnitario, Descuento: Monto(it.Descuento), Afectacion: string(it.Afectacion)})
@@ -266,7 +266,7 @@ func (s *Server) detalle(c domain.Comprobante, t domain.Totales, intentos []repo
 			_ = json.Unmarshal(i.SUNAT, &sunat) // lo escribe el processor como listas de strings; si no, se omite
 		}
 		r.Intentos = append(r.Intentos, IntentoDTO{Op: i.Op, Nivel: i.Nivel, Resultado: i.Resultado, HTTPStatus: i.HTTPStatus,
-			Error: i.Error, DuracionMs: i.DuracionMs, CreatedAt: i.CreatedAt, Codigos: i.Codigos, Faults: sunat.Faults, Notas: sunat.Notas})
+			Error: i.Error, DuracionMs: i.DuracionMs, CreatedAt: i.CreatedAt, Codigos: i.Codigos, Faults: domain.MensajesSUNAT(sunat.Faults), Notas: domain.MensajesSUNAT(sunat.Notas)})
 	}
 	return r
 }

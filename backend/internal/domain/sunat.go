@@ -44,3 +44,25 @@ func codigoJSON(m string) string {
 	}
 	return string(e.Code)
 }
+
+// MensajeSUNAT vuelve legible un mensaje de SUNAT: el JSON {"code","message"} de un rechazo de APISUNAT pasa a
+// "code: message"; cualquier otro texto queda igual.
+func MensajeSUNAT(m string) string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	c := codigoJSON(m)
+	if c == "" || json.Unmarshal([]byte(m), &e) != nil || e.Message == "" {
+		return m
+	}
+	return c + ": " + e.Message
+}
+
+// MensajesSUNAT aplica MensajeSUNAT a cada mensaje.
+func MensajesSUNAT(ms []string) []string {
+	out := make([]string, len(ms))
+	for i, m := range ms {
+		out[i] = MensajeSUNAT(m)
+	}
+	return out
+}

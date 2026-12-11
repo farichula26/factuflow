@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/farid/factuflow/internal/domain"
 )
 
 // Periodo agrega los CPE por fecha de emisión (Inicio = primer día del día/semana/mes, como fecha).
@@ -124,7 +126,7 @@ func (r *Repo) errores(ctx context.Context, desde, fin time.Time) ([]ErrorFrecue
 func mensajeDe(codigo string, sunat []byte) string {
 	var s struct{ Faults, Notas []string }
 	_ = json.Unmarshal(sunat, &s) // lo escribe el processor; si no es legible no hay mensaje
-	msgs := append(s.Faults, s.Notas...)
+	msgs := domain.MensajesSUNAT(append(s.Faults, s.Notas...))
 	for _, m := range msgs {
 		if strings.Contains(m, codigo) {
 			return m

@@ -227,7 +227,7 @@
 
 	<!-- Rango: presets + fechas a mano + agrupación -->
 	<form
-		class="flex flex-wrap items-center gap-2"
+		class="rango flex flex-wrap items-center gap-2"
 		onsubmit={(e) => {
 			e.preventDefault();
 			aplicar();
@@ -507,6 +507,10 @@
 </div>
 
 <style>
+	/* .field-input fija width: 100% fuera de las capas de Tailwind; en la barra de rango cada control mide lo suyo. */
+	.rango > .field-input {
+		width: auto;
+	}
 	.segmentado {
 		display: inline-flex;
 		border: 1px solid var(--border-subtle);
