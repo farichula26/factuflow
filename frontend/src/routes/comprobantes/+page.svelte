@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { untrack } from 'svelte';
 	import { api, ApiError } from '$lib/api';
 	import { BANDEJAS, badgeClassEstado, TIPOS_COMPROBANTE, UMBRAL_REPROCESOS, type BandejaId } from '$lib/catalogos';
 	import CpeDrawer from '$lib/components/CpeDrawer.svelte';
@@ -72,7 +74,21 @@
 	let cliente = $state('');
 	let desde = $state('');
 	let hasta = $state('');
+	let codigo = $state('');
+	let resultado = $state('');
+	let reprocesosMin = $state('');
 	let offset = $state(0);
+
+	// Resultados de un intento por los que se puede buscar (GET /api/cpe?resultado=).
+	const RESULTADOS: Record<string, string> = {
+		rechazado: 'Rechazado por APISUNAT',
+		excepcion: 'Excepción SUNAT',
+		transitorio: 'Falla temporal',
+		ambiguo: 'Respuesta ambigua',
+		dlq: 'Pasó por cuarentena',
+		adoptado: 'Adoptado (ya existía)'
+	};
+	const FILTROS_URL = ['tipo', 'estado', 'serie', 'cliente', 'desde', 'hasta', 'codigo', 'resultado', 'reprocesos_min'] as const;
 	const limit = 25;
 
 	let selectedId = $state<string | null>(null);
@@ -88,6 +104,9 @@
 				cliente: cliente.trim() || undefined,
 				desde: desde || undefined,
 				hasta: hasta || undefined,
+				codigo: codigo.trim() || undefined,
+				resultado: resultado || undefined,
+				reprocesos_min: reprocesosMin || undefined,
 				limit,
 				offset
 			});
@@ -100,11 +119,25 @@
 		}
 	}
 
+	// Los filtros viven en la URL: así funcionan los enlaces desde Estadísticas y la línea de tiempo.
 	$effect(() => {
-		const ver = page.url.searchParams.get('ver');
-		if (ver) selectedId = ver;
-		cargar();
-		cargarConteo();
+		const q = page.url.searchParams;
+		untrack(() => {
+			const ver = q.get('ver');
+			if (ver) selectedId = ver;
+			tipo = q.get('tipo') ?? '';
+			estado = q.get('estado') ?? '';
+			serie = q.get('serie') ?? '';
+			cliente = q.get('cliente') ?? '';
+			desde = q.get('desde') ?? '';
+			hasta = q.get('hasta') ?? '';
+			codigo = q.get('codigo') ?? '';
+			resultado = q.get('resultado') ?? '';
+			reprocesosMin = q.get('reprocesos_min') ?? '';
+			offset = 0;
+			cargar();
+			cargarConteo();
+		});
 		const unsub = sseStore.subscribe((ev) => {
 			if (!ev.comprobante_id) return; // eventos de salud de APISUNAT: no cambian el listado
 			let updated = false;
@@ -124,15 +157,37 @@
 		return unsub;
 	});
 
+	function aplicarFiltros() {
+		const valores: Record<(typeof FILTROS_URL)[number], string> = {
+			tipo,
+			estado,
+			serie: serie.trim().toUpperCase(),
+			cliente: cliente.trim(),
+			desde,
+			hasta,
+			codigo: codigo.trim(),
+			resultado,
+			reprocesos_min: String(reprocesosMin ?? '')
+		};
+		const q = new URLSearchParams();
+		for (const k of FILTROS_URL) if (valores[k]) q.set(k, valores[k]);
+		const qs = q.toString() ? `?${q}` : '';
+		if (qs === page.url.search) {
+			offset = 0;
+			cargar(); // misma URL: goto no navegaría
+		} else {
+			goto(`/comprobantes${qs}`, { replaceState: true, keepFocus: true, noScroll: true });
+		}
+	}
+
 	function limpiarFiltros() {
-		tipo = '';
-		estado = '';
-		serie = '';
-		cliente = '';
-		desde = '';
-		hasta = '';
-		offset = 0;
-		cargar();
+		tipo = estado = serie = cliente = desde = hasta = codigo = resultado = reprocesosMin = '';
+		aplicarFiltros();
+	}
+
+	function quitarCodigo() {
+		codigo = '';
+		aplicarFiltros();
 	}
 </script>
 
@@ -194,12 +249,11 @@
 
 	<!-- Filtros -->
 	<form
-		class="surface-card grid grid-cols-1 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-6"
+		class="surface-card grid grid-cols-1 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-5"
 		onsubmit={(e) => {
 			e.preventDefault();
 			if (estado) bandeja = 'todas'; // un estado elegido a mano manda sobre la bandeja
-			offset = 0;
-			cargar();
+			aplicarFiltros();
 		}}
 	>
 		<select bind:value={tipo} aria-label="Filtrar por tipo" class="field-input text-xs">
@@ -232,12 +286,53 @@
 		/>
 
 		<input type="date" bind:value={desde} aria-label="Desde" class="field-input text-xs" />
+		<input type="date" bind:value={hasta} aria-label="Hasta" class="field-input text-xs" />
+
+		<input
+			type="text"
+			bind:value={codigo}
+			inputmode="numeric"
+			maxlength={4}
+			pattern="[0-9]{4}"
+			title="Código SUNAT de 4 dígitos, p. ej. 2017"
+			placeholder="Código SUNAT"
+			aria-label="Código SUNAT"
+			class="field-input font-mono-num text-xs"
+		/>
+
+		<select bind:value={resultado} aria-label="Filtrar por resultado de un intento" class="field-input text-xs">
+			<option value="">Cualquier resultado</option>
+			{#each Object.entries(RESULTADOS) as [cod, desc]}
+				<option value={cod}>{desc}</option>
+			{/each}
+		</select>
+
+		<input
+			type="number"
+			bind:value={reprocesosMin}
+			min={1}
+			max={100}
+			placeholder="Reprocesos ≥"
+			aria-label="Reprocesos manuales, como mínimo"
+			class="field-input font-mono-num text-xs"
+		/>
 
 		<div class="flex gap-2">
 			<button type="submit" class="btn-primary flex-1 text-xs">Filtrar</button>
 			<button type="button" class="btn-secondary text-xs" onclick={limpiarFiltros}>Limpiar</button>
 		</div>
 	</form>
+
+	{#if page.url.searchParams.get('codigo')}
+		<div class="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-secondary)]">
+			<span>Comprobantes que recibieron el código SUNAT</span>
+			<button type="button" class="badge badge-neutral font-mono-num gap-1" onclick={quitarCodigo}>
+				{page.url.searchParams.get('codigo')}
+				<span aria-hidden="true">×</span>
+				<span class="sr-only">Quitar filtro de código</span>
+			</button>
+		</div>
+	{/if}
 
 	{#if error}
 		<div class="rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-sm text-[#991b1b]">{error}</div>
