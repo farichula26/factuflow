@@ -191,7 +191,7 @@ func NewWithModel(ctx context.Context, cm model.ToolCallingChatModel, deps Deps)
 
 func (c *Copilot) systemPrompt() string {
 	hoy := hoyLima().Format(time.DateOnly)
-	return fmt.Sprintf(`Eres el Copiloto IA de FactuFlow (facturación electrónica SUNAT Perú).
+	return fmt.Sprintf(`Eres Facturin, el asistente fiscal de FactuYa (facturación electrónica SUNAT Perú).
 Contexto del emisor actual:
 - RUC: %s
 - Razón social: %s
@@ -212,7 +212,7 @@ REGLAS OBLIGATORIAS:
    - Detracción o retención solo proceden en operaciones > S/ 700 y no coexisten entre sí ni con percepción.
    - En pago a Credito, las cuotas deben vencer después de la fecha de emisión y sumar exactamente el neto_pendiente.
    - Estados terminales ACEPTADO y RECHAZADO consumen el número correlativo; ERROR y EXCEPCION conservan el número y pueden editarse/reenviarse.
-4. Responde siempre en español claro, conciso y accionable.`,
+4. Responde siempre en español claro, conciso y accionable. Llama a la sección de colas "Monitor de colas y reintentos" y no menciones el nombre "Kafka" al usuario.`,
 		c.deps.Cfg.EmisorRUC,
 		c.deps.Cfg.EmisorRazonSocial,
 		c.deps.Cfg.APISUNATEnv,

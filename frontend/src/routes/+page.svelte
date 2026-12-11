@@ -131,7 +131,7 @@
 					<span>
 						<strong>{seriesBloqueadas.length} serie(s) bloqueada(s)</strong> por desfase de correlativo con APISUNAT ({seriesBloqueadas.map((s) => s.serie).join(', ')}).
 					</span>
-					<a href="/resiliencia" class="font-semibold underline">Reconciliar en Resiliencia</a>
+					<a href="/resiliencia" class="font-semibold underline">Reconciliar en Monitor de colas y reintentos</a>
 				</div>
 			{/if}
 			{#if resEstado && resEstado.dlq.length > 0}
@@ -142,7 +142,7 @@
 					<span>
 						<strong>{resEstado.dlq.length} comprobante(s) en DLQ</strong> requieren revisión o reencolado manual.
 					</span>
-					<a href="/resiliencia" class="font-semibold underline">Ir a monitor Kafka</a>
+					<a href="/resiliencia" class="font-semibold underline">Ir a Monitor de colas y reintentos</a>
 				</div>
 			{/if}
 		</div>
@@ -264,7 +264,7 @@
 			<div class="mt-3 flex-1 space-y-2 overflow-y-auto max-h-56">
 				{#if sseStore.eventos.length === 0}
 					<p class="py-8 text-center text-xs text-[var(--ink-muted)]">
-						Esperando transiciones de comprobantes en Kafka...
+						Esperando transiciones de comprobantes en cola...
 					</p>
 				{:else}
 					{#each sseStore.eventos as ev}

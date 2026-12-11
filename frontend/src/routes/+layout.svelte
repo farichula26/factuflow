@@ -18,7 +18,7 @@
 		{ href: '/', label: 'Panel general' },
 		{ href: '/emitir', label: 'Emitir CPE' },
 		{ href: '/comprobantes', label: 'Comprobantes' },
-		{ href: '/resiliencia', label: 'Resiliencia Kafka' },
+		{ href: '/resiliencia', label: 'Monitor de colas y reintentos' },
 		{ href: '/validar', label: 'Validador SUNAT' }
 	];
 
@@ -72,7 +72,7 @@
 		>
 			<div class="shrink-0 border-b border-slate-800 px-5 py-4">
 				<div class="flex items-center justify-between gap-2">
-					<span class="text-base font-bold tracking-tight text-white">FactuFlow</span>
+					<span class="text-base font-bold tracking-tight text-white">FactuYa</span>
 					<span
 						class="rounded px-2 py-0.5 text-[11px] font-semibold {sessionStore.user.ambiente === 'PRODUCCION'
 							? 'border border-emerald-700 bg-emerald-950 text-emerald-300'
@@ -126,9 +126,9 @@
 					target="_blank"
 					rel="noopener"
 					class="rail-copilot-link"
-					aria-label="Abrir Copiloto IA en nueva pestaña"
+					aria-label="Abrir Facturin en nueva pestaña"
 				>
-					<span>Copiloto IA</span>
+					<span>Facturin</span>
 					<span class="inline-flex items-center gap-1 text-[11px] text-slate-300">
 						Nueva pestaña
 						<svg
@@ -172,7 +172,7 @@
 						>
 							Menú
 						</button>
-						<span class="font-semibold">FactuFlow</span>
+						<span class="font-semibold">FactuYa</span>
 						<span class="rounded bg-amber-950 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
 							{sessionStore.user.ambiente}
 						</span>
@@ -182,9 +182,9 @@
 						target="_blank"
 						rel="noopener"
 						class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-white"
-						aria-label="Abrir Copiloto IA en nueva pestaña"
+						aria-label="Abrir Facturin en nueva pestaña"
 					>
-						<span>Copiloto IA</span>
+						<span>Facturin</span>
 						<svg
 							class="h-3 w-3"
 							viewBox="0 0 16 16"

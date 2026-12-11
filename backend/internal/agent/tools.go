@@ -309,7 +309,7 @@ func elegirSerieActiva(ctx context.Context, repo *repository.Repo, tipo domain.T
 	case tipo == domain.TipoNotaDebito:
 		sug = "FD01"
 	}
-	return sug, fmt.Sprintf("No existe serie activa registrada para tipo %s (%s); regístrala en Resiliencia antes de confirmar.", tipo, sug)
+	return sug, fmt.Sprintf("No existe serie activa registrada para tipo %s (%s); regístrala en Monitor de colas y reintentos antes de confirmar.", tipo, sug)
 }
 
 func validarSerieDisponible(ctx context.Context, repo *repository.Repo, tipo domain.TipoComprobante, serie string) string {

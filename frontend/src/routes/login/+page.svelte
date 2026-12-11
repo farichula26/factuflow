@@ -34,11 +34,11 @@
 				<div
 					class="flex h-9 w-9 items-center justify-center rounded-md bg-[var(--bg-rail)] text-sm font-bold text-white"
 				>
-					FF
+					FY
 				</div>
 				<div>
 					<h1 class="text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
-						FactuFlow
+						FactuYa
 					</h1>
 					<p class="text-xs text-[var(--ink-muted)]">
 						Facturación electrónica SUNAT y resiliencia operativa

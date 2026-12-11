@@ -41,9 +41,9 @@
 				'Valida ante SUNAT la factura F001-749 del RUC 20100066603 por S/ 236.00 del 2026-12-09'
 		},
 		{
-			categoria: 'Resiliencia Kafka',
+			categoria: 'Monitor de colas y reintentos',
 			titulo: 'Diagnóstico de colas y DLQ',
-			prompt: 'Revisa el estado actual de las colas Kafka, outbox pendiente y comprobantes en DLQ'
+			prompt: 'Revisa los comprobantes en cola, en reintento y en DLQ que requieren atención'
 		}
 	];
 
@@ -208,7 +208,7 @@
 		} catch (e) {
 			if ((e as Error).name !== 'AbortError') {
 				turns[targetIdx].error =
-					e instanceof ApiError ? e.message : 'No se pudo conectar con el copiloto IA.';
+					e instanceof ApiError ? e.message : 'No se pudo conectar con Facturin.';
 			}
 		} finally {
 			streaming = false;
@@ -238,7 +238,7 @@
 </script>
 
 <svelte:head>
-	<title>Copiloto Fiscal IA · FactuFlow</title>
+	<title>Facturin · FactuYa</title>
 </svelte:head>
 
 <div class="flex h-dvh flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -249,12 +249,12 @@
 				<div
 					class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[var(--bg-rail)] text-xs font-bold text-white"
 				>
-					FF
+					FY
 				</div>
 				<div class="min-w-0">
 					<div class="flex items-center gap-2">
 						<h1 class="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)]">
-							Copiloto Fiscal IA
+							Facturin
 						</h1>
 						{#if sessionStore.user}
 							<span
@@ -323,7 +323,7 @@
 						class="mb-6 rounded-md border border-[#fde68a] bg-[#fffbeb] px-4 py-3 text-xs text-[#92400e]"
 						role="status"
 					>
-						El copiloto IA no está activo porque falta <code class="font-mono-num">GEMINI_API_KEY</code> en el entorno del backend.
+						Facturin no está activo porque falta <code class="font-mono-num">GEMINI_API_KEY</code> en el entorno del backend.
 					</div>
 				{/if}
 
@@ -333,7 +333,7 @@
 							¿Qué revisamos hoy en tu facturación?
 						</h2>
 						<p class="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--ink-secondary)]">
-							Consulta comprobantes, analiza rechazos SUNAT, revisa el estado de Kafka o prepara borradores listos para confirmar en emisión.
+							Consulta comprobantes, analiza rechazos SUNAT, revisa el monitor de colas y reintentos o prepara borradores listos para confirmar en emisión.
 						</p>
 
 						<div class="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -368,10 +368,10 @@
 									</div>
 								</div>
 							{:else}
-								<article class="min-w-0 space-y-3" aria-label="Respuesta del Copiloto Fiscal">
+								<article class="min-w-0 space-y-3" aria-label="Respuesta de Facturin">
 									<div class="flex items-center gap-2 text-xs font-semibold text-[var(--ink-secondary)]">
 										<span class="h-2 w-2 rounded-full bg-[var(--accent)]"></span>
-										<span>Copiloto Fiscal</span>
+										<span>Facturin</span>
 									</div>
 
 									{#if turn.tools.length > 0}
@@ -455,7 +455,7 @@
 					bind:value={input}
 					rows={1}
 					placeholder="Escribe tu consulta o instrucción fiscal (Enter para enviar, Shift+Enter para nueva línea)..."
-					aria-label="Instrucción para el Copiloto Fiscal"
+					aria-label="Instrucción para Facturin"
 					class="min-h-[44px] max-h-[160px] flex-1 resize-none border-0 bg-transparent px-2.5 py-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
 					disabled={streaming}
 					oninput={ajustarTextarea}

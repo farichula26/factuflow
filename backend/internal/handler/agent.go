@@ -18,7 +18,7 @@ type agentChatRequest struct {
 func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 	if s.Agent == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": "Copiloto IA no configurado (falta GEMINI_API_KEY)",
+			"error": "Facturin no configurado (falta GEMINI_API_KEY)",
 		})
 		return
 	}
@@ -78,7 +78,7 @@ func (s *Server) agentChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		slog.Error("error en stream de copiloto IA", "err", err)
-		sendEvent("error", map[string]string{"error": "No se pudo completar la respuesta del copiloto IA"})
+		sendEvent("error", map[string]string{"error": "No se pudo completar la respuesta de Facturin"})
 	}
 	sendEvent("done", map[string]any{})
 }

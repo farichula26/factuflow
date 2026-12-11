@@ -364,7 +364,7 @@
 			<p class="mt-0.5 text-sm text-[var(--ink-muted)]">
 				{editId
 					? 'Conserva el número correlativo original al corregir errores o excepciones.'
-					: 'Validación tributaria SUNAT previa al envío por Outbox transaccional y Kafka.'}
+					: 'Validación tributaria SUNAT previa al envío por cola transaccional y reintentos automáticos.'}
 			</p>
 		</div>
 	</div>
@@ -454,7 +454,7 @@
 
 					{#if seriesBloqueadasTipo.length > 0}
 						<div class="rounded border border-[#fde68a] bg-[#fffbeb] p-2.5 text-xs text-[#92400e]">
-							Serie bloqueada para este tipo: {seriesBloqueadasTipo.map((s) => s.serie).join(', ')}. Reconcíliala en <a href="/resiliencia" class="underline font-semibold">Resiliencia</a>.
+							Serie bloqueada para este tipo: {seriesBloqueadasTipo.map((s) => s.serie).join(', ')}. Reconcíliala en <a href="/resiliencia" class="underline font-semibold">Monitor de colas y reintentos</a>.
 						</div>
 					{/if}
 

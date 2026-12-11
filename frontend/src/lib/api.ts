@@ -251,7 +251,7 @@ function dispatchSSEBlock(block: string, cb: AgentStreamCallbacks) {
 				cb.onDraftReady(payload as unknown as DraftPayload);
 				break;
 			case 'error':
-				cb.onError(String(payload.error ?? 'Error del copiloto'));
+				cb.onError(String(payload.error ?? 'Error de Facturin'));
 				break;
 			case 'done':
 				cb.onDone();

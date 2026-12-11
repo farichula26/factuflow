@@ -26,7 +26,7 @@
 			data = res;
 			series = ss ?? [];
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Error al consultar resiliencia.';
+			error = e instanceof ApiError ? e.message : 'Error al consultar el monitor de colas y reintentos.';
 		} finally {
 			loading = false;
 		}
@@ -95,7 +95,7 @@
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
 			<h1 class="text-xl font-bold tracking-tight text-[var(--ink-primary)]">
-				Monitor de resiliencia Kafka y series
+				Monitor de colas y reintentos
 			</h1>
 			<p class="mt-0.5 text-sm text-[var(--ink-muted)]">
 				Escalera de reintentos (1m / 5m / 30m), Dead Letter Queue y reconciliación de correlativos.
@@ -111,10 +111,10 @@
 		<div class="rounded-md border border-[#a7f3d0] bg-[#ecfdf5] p-3 text-sm text-[#065f46]">{feedback}</div>
 	{/if}
 
-	<!-- Estado Kafka + Outbox -->
+	<!-- Estado de colas + Outbox -->
 	<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
 		<div class="surface-card p-4">
-			<p class="text-xs text-[var(--ink-muted)]">Estado broker Kafka</p>
+			<p class="text-xs text-[var(--ink-muted)]">Estado del motor de colas</p>
 			<div class="mt-2 flex items-center gap-2">
 				<span class="badge {data?.kafka_ok ? 'badge-ok' : 'badge-err'}">
 					{data?.kafka_ok ? 'Conectado' : 'Sin conexión'}
@@ -137,7 +137,7 @@
 
 	<!-- Pipeline 5 tópicos -->
 	<section class="surface-card p-5">
-		<h2 class="text-sm font-semibold text-[var(--ink-primary)]">Colas Kafka por nivel</h2>
+		<h2 class="text-sm font-semibold text-[var(--ink-primary)]">Colas y niveles de reintento</h2>
 		{#if loading && !data}
 			<div class="mt-3 h-20 rounded bg-[var(--bg-subtle)]"></div>
 		{:else if data && data.colas.length > 0}
@@ -157,7 +157,7 @@
 				{/each}
 			</div>
 		{:else}
-			<p class="mt-3 text-xs text-[var(--ink-muted)]">Sin estadísticas de tópicos disponibles.</p>
+			<p class="mt-3 text-xs text-[var(--ink-muted)]">Sin estadísticas de colas disponibles.</p>
 		{/if}
 	</section>
 
