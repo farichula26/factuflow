@@ -110,6 +110,7 @@
 			<input type="date" bind:value={desde} class="field-input w-auto text-xs" aria-label="Desde" />
 			<input type="date" bind:value={hasta} class="field-input w-auto text-xs" aria-label="Hasta" />
 			<button type="button" class="btn-secondary text-xs" onclick={cargar}>Aplicar</button>
+			<a href={`/estadisticas?desde=${desde}&hasta=${hasta}`} class="btn-secondary text-xs">Ver estadísticas</a>
 			<a href="/emitir" class="btn-primary text-xs">Nuevo comprobante</a>
 		</div>
 	</div>

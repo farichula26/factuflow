@@ -193,6 +193,63 @@ export interface KPIsResponse {
 	por_dia: { fecha: string; total: string }[];
 }
 
+export type Agrupacion = 'dia' | 'semana' | 'mes';
+
+export interface PeriodoEstDTO {
+	periodo: string;
+	emitidos: number;
+	aceptados: number;
+	rechazados: number;
+	error: number;
+	excepcion: number;
+	dlq: number;
+	en_proceso: number;
+	importe_pen: string;
+}
+
+export interface DimensionEstDTO {
+	clave: string;
+	emitidos: number;
+	aceptados: number;
+	fallidos: number;
+}
+
+export interface EstadisticasResponse {
+	desde: string;
+	hasta: string;
+	agrupar: Agrupacion;
+	serie: PeriodoEstDTO[];
+	totales: PeriodoEstDTO & { tasa_aceptacion: number | null };
+	errores: {
+		codigo: string;
+		tipo: 'rechazo' | 'excepcion' | 'observacion';
+		cantidad: number;
+		comprobantes: number;
+		ultimo_mensaje: string;
+		ultima_vez: string;
+	}[];
+	tecnicos: {
+		por_resultado: { transitorio: number; ambiguo: number; dlq: number };
+		por_http: { '4xx': number; '5xx': number; red: number };
+	};
+	tiempos: {
+		aceptacion_p50_s: number | null;
+		aceptacion_p90_s: number | null;
+		aceptacion_max_s: number | null;
+		finalizados: number;
+		con_reintentos: number;
+		con_reprocesos: number;
+		latencia_p50_ms: number | null;
+		latencia_p90_ms: number | null;
+	};
+	por_origen: DimensionEstDTO[];
+	por_tipo: DimensionEstDTO[];
+	por_serie: DimensionEstDTO[];
+	caidas: { inicio: string; fin: string | null; duracion_s: number }[];
+	tiempo_caido_s: number;
+	disponibilidad: number;
+}
+
 export interface ColaStatsDTO {
 	topic: string;
 	nombre: string;

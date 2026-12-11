@@ -15,6 +15,11 @@
 	--ink-muted: #475569;
 
 	--accent: #0f52ba;
+	/* Series de las gráficas de estadísticas (validadas para daltonismo en este orden de apilado). */
+	--serie-aceptado: #008a17;
+	--serie-rechazado: #ec4647;
+	--serie-cuarentena: #6a4ce2;
+	--serie-curso: #f2a600;
 	--accent-hover: #0a3d8f;
 	--accent-tint: #eff6ff;
 	--focus-ring: #2563eb;

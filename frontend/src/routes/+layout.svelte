@@ -20,6 +20,7 @@
 		{ href: '/', label: 'Panel general' },
 		{ href: '/emitir', label: 'Emitir CPE' },
 		{ href: '/comprobantes', label: 'Comprobantes' },
+		{ href: '/estadisticas', label: 'Estadísticas' },
 		{ href: '/resiliencia', label: 'Monitor de colas y reintentos' },
 		{ href: '/validar', label: 'Validador SUNAT' },
 		{ href: '/integraciones', label: 'Integraciones POS' }

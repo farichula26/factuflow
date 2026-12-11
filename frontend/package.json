@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "decimal.js": "^10.4.3",
+    "uplot": "^1.6.32",
     "uqr": "^0.1.3"
   }
 }

@@ -6,6 +6,7 @@ import type {
 	CPEResponse,
 	DraftPayload,
 	ImpresionDTO,
+	EstadisticasResponse,
 	KPIsResponse,
 	ResilienciaResponse,
 	SerieDTO,
@@ -95,6 +96,15 @@ export const api = {
 		if (hasta) q.set('hasta', hasta);
 		const qs = q.toString();
 		return apiFetch<KPIsResponse>(`/api/kpis${qs ? '?' + qs : ''}`);
+	},
+
+	estadisticas: (desde?: string, hasta?: string, agrupar?: string) => {
+		const q = new URLSearchParams();
+		if (desde) q.set('desde', desde);
+		if (hasta) q.set('hasta', hasta);
+		if (agrupar) q.set('agrupar', agrupar);
+		const qs = q.toString();
+		return apiFetch<EstadisticasResponse>(`/api/estadisticas${qs ? '?' + qs : ''}`);
 	},
 
 	series: () => apiFetch<SerieDTO[]>('/api/series'),
