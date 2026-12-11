@@ -17,7 +17,12 @@ func TestCodigosSUNAT(t *testing.T) {
 		{[]string{"El comprobante tiene observaciones - 4252 - detalle"}, []string{"4252"}},
 		{[]string{"2017: a", "2017: b", "3105: c"}, []string{"2017", "3105"}},
 		{[]string{"Texto libre sin código", `{"foo":1}`}, []string{}},
-		{[]string{"importe 123456.00 inválido"}, []string{}}, // 6 dígitos no es un código
+		{[]string{"importe 123456.00 inválido"}, []string{}},                        // 6 dígitos no es un código
+		{[]string{`{"code":"ERR_X","message":"2335: alterado"}`}, []string{"2335"}}, // code no numérico: se busca en el texto
+		{[]string{`{"code":500}`}, []string{}},
+		{[]string{"La fecha 2026-12-09 es inválida"}, []string{}}, // una fecha no es un código
+		{[]string{"Emitido el 09/12/2026 fuera de plazo"}, []string{}},
+		{[]string{"2017: fecha 2026-12-09"}, []string{"2017"}},
 	}
 	for _, c := range cases {
 		got := CodigosSUNAT(c.in)
@@ -31,8 +36,8 @@ func TestMensajeSUNAT(t *testing.T) {
 	cases := map[string]string{
 		`{"code":"2800","message":"Tipo de documento no permitido"}`: "2800: Tipo de documento no permitido",
 		`{"code":2017,"message":"RUC"}`:                              "2017: RUC",
-		"3105: El XML no contiene el tag":                             "3105: El XML no contiene el tag",
-		`{"foo":1}`:                                                   `{"foo":1}`,
+		"3105: El XML no contiene el tag":                            "3105: El XML no contiene el tag",
+		`{"foo":1}`:                                                  `{"foo":1}`,
 	}
 	for in, want := range cases {
 		if got := MensajeSUNAT(in); got != want {

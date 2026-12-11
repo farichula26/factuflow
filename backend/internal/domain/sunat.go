@@ -6,7 +6,11 @@ import (
 	"strings"
 )
 
-var codigoRe = regexp.MustCompile(`(?:^|\D)(\d{4})(?:\D|$)`)
+var (
+	codigoRe     = regexp.MustCompile(`(?:^|\D)(\d{4})(?:\D|$)`)
+	codigoValido = regexp.MustCompile(`^\d{4}$`)
+	fechaRe      = regexp.MustCompile(`\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}`) // un año no es un código
+)
 
 // CodigosSUNAT extrae los códigos de 4 dígitos de los faults/notes de SUNAT (JSON con "code", "2017: msg" o un
 // código suelto en el texto), sin duplicados y en orden de aparición. Nunca devuelve nil.
@@ -15,8 +19,9 @@ func CodigosSUNAT(msgs []string) []string {
 	seen := map[string]bool{}
 	for _, m := range msgs {
 		c := codigoJSON(m)
-		if c == "" {
-			if sm := codigoRe.FindStringSubmatch(m); sm != nil {
+		if !codigoValido.MatchString(c) {
+			c = ""
+			if sm := codigoRe.FindStringSubmatch(fechaRe.ReplaceAllString(m, " ")); sm != nil {
 				c = sm[1]
 			}
 		}

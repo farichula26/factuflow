@@ -29,13 +29,13 @@ func testLadder() Ladder {
 
 // fakeStore imita repository.Repo en memoria, incluida la verificación de estados de lockEstado.
 type fakeStore struct {
-	c         domain.Comprobante
-	fileName  string
-	notas     []byte
-	faults    []byte
-	intentos  []repository.Intento
-	lease     time.Time // lease_until; el reloj del fake es t0
-	liberados int
+	c                              domain.Comprobante
+	fileName                       string
+	notas                          []byte
+	faults                         []byte
+	intentos                       []repository.Intento
+	lease                          time.Time // lease_until; el reloj del fake es t0
+	liberados                      int
 	caidasAbiertas, caidasCerradas int
 }
 

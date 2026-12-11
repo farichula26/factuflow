@@ -155,8 +155,24 @@ func TestEstadisticasRangoVacio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(e.Serie) != 0 || len(e.Errores) != 0 || e.Tiempos.AceptacionP50 != nil || e.Tiempos.LatenciaP50 != nil ||
+	if len(e.Serie) != 1 || e.Serie[0].Emitidos != 0 || len(e.Errores) != 0 || e.Tiempos.AceptacionP50 != nil || e.Tiempos.LatenciaP50 != nil ||
 		e.Serie == nil || e.Errores == nil || e.PorOrigen == nil || e.Caidas == nil {
 		t.Fatalf("vacío = %+v", e)
+	}
+}
+
+func TestEstadisticasRellenaPeriodosVacios(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	hoy := hoyLima()
+	ini := hoy.AddDate(0, 0, -3)
+	sembrar(t, r, ini, "ui", domain.EstadoAceptado, aceptado())
+	sembrar(t, r, hoy, "ui", domain.EstadoAceptado, aceptado())
+	e, err := r.Estadisticas(context.Background(), ini, hoy, "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Serie) != 4 || e.Serie[1].Emitidos != 0 || e.Serie[2].Emitidos != 0 || e.Serie[3].Emitidos != 1 ||
+		e.Serie[1].Inicio.Format(time.DateOnly) != ini.AddDate(0, 0, 1).Format(time.DateOnly) || !e.Serie[1].ImportePEN.IsZero() {
+		t.Fatalf("serie = %+v", e.Serie)
 	}
 }

@@ -7,6 +7,7 @@
 	import CpeDrawer from '$lib/components/CpeDrawer.svelte';
 	import { sseStore } from '$lib/sse.svelte';
 	import { throttle } from '$lib/throttle';
+	import { turnos } from '$lib/turnos';
 	import type { CPEResponse } from '$lib/types';
 
 	let bandeja = $state<BandejaId>('todas');
@@ -35,7 +36,7 @@
 		offset = 0;
 		confirmarDLQ = false;
 		avisoDLQ = '';
-		cargar();
+		aplicarFiltros();
 	}
 
 	async function reenviarDLQ() {
@@ -88,12 +89,14 @@
 		dlq: 'Pasó por cuarentena',
 		adoptado: 'Adoptado (ya existía)'
 	};
-	const FILTROS_URL = ['tipo', 'estado', 'serie', 'cliente', 'desde', 'hasta', 'codigo', 'resultado', 'reprocesos_min'] as const;
+	const FILTROS_URL = ['bandeja', 'tipo', 'estado', 'serie', 'cliente', 'desde', 'hasta', 'codigo', 'resultado', 'reprocesos_min'] as const;
 	const limit = 25;
 
 	let selectedId = $state<string | null>(null);
 
+	const turno = turnos();
 	async function cargar() {
+		const vigente = turno();
 		loading = true;
 		error = '';
 		try {
@@ -110,12 +113,13 @@
 				limit,
 				offset
 			});
+			if (!vigente()) return;
 			items = res.items ?? [];
 			total = res.total ?? 0;
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'No se pudo cargar comprobantes.';
+			if (vigente()) error = e instanceof ApiError ? e.message : 'No se pudo cargar comprobantes.';
 		} finally {
-			loading = false;
+			if (vigente()) loading = false;
 		}
 	}
 
@@ -126,6 +130,8 @@
 			const ver = q.get('ver');
 			if (ver) selectedId = ver;
 			tipo = q.get('tipo') ?? '';
+			// Un enlace sin bandeja (desde Estadísticas o la línea de tiempo) muestra todos los que coinciden.
+			bandeja = BANDEJAS.find((b) => b.id === q.get('bandeja'))?.id ?? 'todas';
 			estado = q.get('estado') ?? '';
 			serie = q.get('serie') ?? '';
 			cliente = q.get('cliente') ?? '';
@@ -159,6 +165,7 @@
 
 	function aplicarFiltros() {
 		const valores: Record<(typeof FILTROS_URL)[number], string> = {
+			bandeja: bandeja === 'todas' ? '' : bandeja,
 			tipo,
 			estado,
 			serie: serie.trim().toUpperCase(),

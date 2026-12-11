@@ -58,7 +58,8 @@ func TestDisponibilidadCaidaAbierta(t *testing.T) {
 		Disponibilidad float64 `json:"disponibilidad"`
 	}
 	decode(t, rec, &out)
-	if rec.Code != 200 || out.Agrupar != "dia" || len(out.Serie) != 1 || out.Serie[0].Periodo != "2026-12-09" || out.Serie[0].EnProceso != 1 {
+	if rec.Code != 200 || out.Agrupar != "dia" || len(out.Serie) < 9 || out.Serie[8].Periodo != "2026-12-09" || out.Serie[8].EnProceso != 1 ||
+		out.Serie[0].Periodo != "2026-12-01" || out.Serie[0].Emitidos != 0 {
 		t.Fatalf("respuesta: %d %s", rec.Code, rec.Body)
 	}
 	if out.Totales.Emitidos != 1 || out.Totales.ImportePEN != "0.00" || out.Totales.TasaAceptacion != nil || out.Errores == nil {

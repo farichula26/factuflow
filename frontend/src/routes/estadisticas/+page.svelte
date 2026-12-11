@@ -9,6 +9,7 @@
 	import { apilar, tasa } from '$lib/estadisticas';
 	import { sseStore } from '$lib/sse.svelte';
 	import { throttle } from '$lib/throttle';
+	import { turnos } from '$lib/turnos';
 	import { formatoDuracion } from '$lib/trazabilidad';
 	import type { DimensionEstDTO, EstadisticasResponse } from '$lib/types';
 
@@ -40,15 +41,18 @@
 	];
 	const presetActivo = $derived(PRESETS.find((p) => p.desde() === desde && hasta === iso(new Date()))?.id ?? '');
 
+	const turno = turnos();
 	async function cargar() {
+		const vigente = turno();
 		loading = true;
 		error = '';
 		try {
-			data = await api.estadisticas(desde, hasta, agrupar || undefined);
+			const r = await api.estadisticas(desde, hasta, agrupar || undefined);
+			if (vigente()) data = r;
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'No se pudieron cargar las estadísticas.';
+			if (vigente()) error = e instanceof ApiError ? e.message : 'No se pudieron cargar las estadísticas.';
 		} finally {
-			loading = false;
+			if (vigente()) loading = false;
 		}
 	}
 
