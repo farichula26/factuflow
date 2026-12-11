@@ -544,3 +544,25 @@ func TestIntentoGuardaCodigosYSunat(t *testing.T) {
 		t.Fatalf("origen = %q err=%v", got.Origen, err)
 	}
 }
+
+func TestListarPorEvento(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	ctx := context.Background()
+	hoy := hoyLima()
+	rech := sembrar(t, r, hoy, "ui", domain.EstadoError, Intento{Op: "send", Resultado: "rechazado", Codigos: []string{"2017"}})
+	sembrar(t, r, hoy, "ui", domain.EstadoAceptado, aceptado())
+	for range 4 {
+		if _, err := pool.Exec(ctx, `INSERT INTO intentos (comprobante_id, op) VALUES ($1, 'reenvio')`, rech); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []Filtro{{Codigo: "2017"}, {Resultado: "rechazado"}, {ReprocesosMin: 4}} {
+		cs, total, err := r.Listar(ctx, f)
+		if err != nil || total != 1 || len(cs) != 1 || cs[0].ID != rech {
+			t.Errorf("filtro %+v: total=%d cs=%d err=%v", f, total, len(cs), err)
+		}
+	}
+	if _, total, err := r.Listar(ctx, Filtro{ReprocesosMin: 5}); err != nil || total != 0 {
+		t.Errorf("reprocesos_min 5: total=%d err=%v", total, err)
+	}
+}

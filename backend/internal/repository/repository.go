@@ -35,6 +35,8 @@ type Filtro struct {
 	Tipo, Serie, Estado, Cliente string
 	Desde, Hasta                 *time.Time
 	Limit, Offset                int
+	Codigo, Resultado            string // algún intento con ese código SUNAT / ese resultado
+	ReprocesosMin                int    // reenvíos + ediciones ≥ esto
 }
 
 type Serie struct {

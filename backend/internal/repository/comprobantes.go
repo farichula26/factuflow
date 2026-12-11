@@ -307,12 +307,21 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	if f.Hasta != nil {
 		add("fecha_emision<=$%d", *f.Hasta)
 	}
+	if f.Codigo != "" {
+		add("EXISTS (SELECT 1 FROM intentos i WHERE i.comprobante_id=c.id AND i.codigos @> ARRAY[$%d]::text[])", f.Codigo)
+	}
+	if f.Resultado != "" {
+		add("EXISTS (SELECT 1 FROM intentos i WHERE i.comprobante_id=c.id AND i.resultado=$%d)", f.Resultado)
+	}
+	if f.ReprocesosMin > 0 {
+		add("(SELECT count(*) FROM intentos i WHERE i.comprobante_id=c.id AND i.op IN ('reenvio','edicion')) >= $%d", f.ReprocesosMin)
+	}
 	w := ""
 	if len(where) > 0 {
 		w = " WHERE " + strings.Join(where, " AND ")
 	}
 	var total int
-	if err := r.Pool.QueryRow(ctx, `SELECT count(*) FROM comprobantes`+w, args...).Scan(&total); err != nil {
+	if err := r.Pool.QueryRow(ctx, `SELECT count(*) FROM comprobantes c`+w, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("contar comprobantes: %w", err)
 	}
 	if f.Limit <= 0 {

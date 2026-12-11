@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -168,7 +169,16 @@ func (s *Server) obtenerCPE(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := repository.Filtro{Tipo: q.Get("tipo"), Serie: q.Get("serie"), Estado: q.Get("estado"), Cliente: q.Get("cliente")}
+	f := repository.Filtro{Tipo: q.Get("tipo"), Serie: q.Get("serie"), Estado: q.Get("estado"), Cliente: q.Get("cliente"),
+		Codigo: q.Get("codigo"), Resultado: q.Get("resultado")}
+	if f.Codigo != "" && !codigoSUNATRe.MatchString(f.Codigo) {
+		writeErr(w, r, errCampo{"codigo", "codigo debe tener 4 dígitos"})
+		return
+	}
+	if f.Resultado != "" && !resultadosFiltro[f.Resultado] {
+		writeErr(w, r, errCampo{"resultado", fmt.Sprintf("resultado %q desconocido", f.Resultado)})
+		return
+	}
 	if f.Estado != "" {
 		for _, e := range strings.Split(f.Estado, ",") {
 			if !estadosValidos[domain.Estado(e)] {
@@ -194,7 +204,7 @@ func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 		campo    string
 		dst      *int
 		min, max int
-	}{{"limit", &f.Limit, 1, 200}, {"offset", &f.Offset, 0, 1 << 30}} {
+	}{{"limit", &f.Limit, 1, 200}, {"offset", &f.Offset, 0, 1 << 30}, {"reprocesos_min", &f.ReprocesosMin, 1, 100}} {
 		if v := q.Get(p.campo); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < p.min || n > p.max {
@@ -218,6 +228,11 @@ func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 }
+
+var (
+	codigoSUNATRe    = regexp.MustCompile(`^[0-9]{4}$`)
+	resultadosFiltro = map[string]bool{"rechazado": true, "excepcion": true, "transitorio": true, "ambiguo": true, "dlq": true, "adoptado": true}
+)
 
 var estadosValidos = map[domain.Estado]bool{domain.EstadoEncolado: true, domain.EstadoEnviando: true, domain.EstadoPendiente: true,
 	domain.EstadoAceptado: true, domain.EstadoRechazado: true, domain.EstadoExcepcion: true, domain.EstadoError: true, domain.EstadoDLQ: true}

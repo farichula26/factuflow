@@ -267,3 +267,20 @@ func TestDetalleIncluyeFaultsYNotas(t *testing.T) {
 		t.Errorf("detalle: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestListarPorEventoValidacion(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	for q, campo := range map[string]string{"codigo=20x7": "codigo", "codigo=1%3Bdrop": "codigo", "reprocesos_min=0": "reprocesos_min",
+		"reprocesos_min=-1": "reprocesos_min", "resultado=foo": "resultado"} {
+		rec := do(t, s, http.MethodGet, "/api/cpe?"+q, "", ck)
+		var out struct{ Campo string }
+		decode(t, rec, &out)
+		if rec.Code != http.StatusUnprocessableEntity || out.Campo != campo {
+			t.Errorf("%s: %d %s", q, rec.Code, rec.Body)
+		}
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe?codigo=2017&resultado=rechazado&reprocesos_min=2", "", ck); rec.Code != 200 {
+		t.Errorf("válido: %d %s", rec.Code, rec.Body)
+	}
+}
