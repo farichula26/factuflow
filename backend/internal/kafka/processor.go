@@ -21,6 +21,8 @@ type Store interface {
 	Transicionar(ctx context.Context, id string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error
 	Reclamar(ctx context.Context, id string, lease time.Duration) (bool, error)
 	Liberar(ctx context.Context, id string) error
+	AbrirCaida(ctx context.Context, inicio time.Time) error
+	CerrarCaida(ctx context.Context, fin time.Time) error
 }
 
 // defaultLease cubre Find+Send (20 s de timeout cada uno) y queda por debajo del menor delay de producción (1m).
@@ -114,13 +116,13 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 		if lerr := p.Store.Liberar(ctx, c.ID); lerr != nil {
 			return Next{}, lerr
 		}
-		return Next{}, p.caido(err)
+		return Next{}, p.caido(ctx, err)
 	}
 	if err != nil { // sin poder verificar no se envía
 		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "transitorio", Error: "verificar existencia: " + err.Error(), HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
 		return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
 	}
-	p.arriba()
+	p.arriba(ctx)
 	if d != nil {
 		return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start), "adoptado")
 	}
@@ -185,10 +187,10 @@ func (p *Processor) poll(ctx context.Context, env Envelope, c domain.Comprobante
 	start := time.Now()
 	d, err := p.Provider.Get(ctx, c.ProviderDocumentID)
 	if esCaida(ctx, err) {
-		return Next{}, p.caido(err) // APISUNAT caída: se retiene el poll sin registrar un intento por sondeo
+		return Next{}, p.caido(ctx, err) // APISUNAT caída: se retiene el poll sin registrar un intento por sondeo
 	}
 	if err == nil {
-		p.arriba()
+		p.arriba(ctx)
 	}
 	in := repository.Intento{Op: "poll", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
 	if err != nil {
@@ -244,18 +246,24 @@ func (p *Processor) transicionar(ctx context.Context, id, fileName string, desde
 }
 
 // caido marca APISUNAT como caída (notifica solo en la transición) y devuelve el error que retiene el registro.
-func (p *Processor) caido(err error) error {
+func (p *Processor) caido(ctx context.Context, err error) error {
 	if p.Salud != nil && p.Salud.marcarCaida(p.now()) {
 		slog.Warn("APISUNAT no responde: cola en pausa", "err", err)
+		if serr := p.Store.AbrirCaida(ctx, p.now()); serr != nil { // el historial no debe frenar la cola
+			slog.Error("registrar caída de APISUNAT", "err", serr)
+		}
 		p.notify("", "", "", "apisunat_caida", p.now())
 	}
 	return fmt.Errorf("%w: %v", ErrProveedorCaido, err)
 }
 
 // arriba marca APISUNAT como disponible tras una respuesta suya (notifica solo en la transición).
-func (p *Processor) arriba() {
+func (p *Processor) arriba(ctx context.Context) {
 	if p.Salud != nil && p.Salud.marcarArriba() {
 		slog.Info("APISUNAT responde de nuevo: se reanuda la cola")
+		if serr := p.Store.CerrarCaida(ctx, p.now()); serr != nil {
+			slog.Error("cerrar caída de APISUNAT", "err", serr)
+		}
 		p.notify("", "", "", "apisunat_ok", p.now())
 	}
 }

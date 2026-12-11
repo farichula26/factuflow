@@ -49,6 +49,11 @@ func run() error {
 	if err := repository.Migrate(ctx, pool); err != nil {
 		return err
 	}
+	// La salud arranca "arriba": una caída que quedó abierta es de un proceso anterior.
+	// shortcut: una caída abierta por un proceso que murió se cierra a la hora de arranque (sobreestima); mejorar con heartbeat si importa
+	if err := repo.CerrarCaida(ctx, time.Now()); err != nil {
+		return err
+	}
 
 	producer, err := kafka.NewProducer(cfg.KafkaBrokers)
 	if err != nil {

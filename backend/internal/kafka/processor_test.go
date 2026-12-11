@@ -36,7 +36,11 @@ type fakeStore struct {
 	intentos  []repository.Intento
 	lease     time.Time // lease_until; el reloj del fake es t0
 	liberados int
+	caidasAbiertas, caidasCerradas int
 }
+
+func (s *fakeStore) AbrirCaida(context.Context, time.Time) error  { s.caidasAbiertas++; return nil }
+func (s *fakeStore) CerrarCaida(context.Context, time.Time) error { s.caidasCerradas++; return nil }
 
 func newFakeStore(estado domain.Estado) *fakeStore {
 	return &fakeStore{
@@ -755,5 +759,27 @@ func TestProcessorPollExcepcionGuardaCodigos(t *testing.T) {
 	if err := json.Unmarshal(u.SUNAT, &s); err != nil || !slices.Equal(u.Codigos, []string{"3105", "4252"}) ||
 		!slices.Equal(s.Faults, []string{"3105: x"}) || !slices.Equal(s.Notas, []string{"4252: y"}) {
 		t.Fatalf("intento = %+v sunat=%s err=%v", u, u.SUNAT, err)
+	}
+}
+
+func TestProcessorCaidaRegistraUnaVez(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	p, _ := newProcessor(st, m)
+	p.Salud = &Salud{}
+	m.Caido = true
+	for range 2 {
+		if _, err := p.Handle(context.Background(), sendEnv()); !errors.Is(err, ErrProveedorCaido) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if st.caidasAbiertas != 1 || st.caidasCerradas != 0 {
+		t.Fatalf("abiertas=%d cerradas=%d", st.caidasAbiertas, st.caidasCerradas)
+	}
+	m.Caido = false
+	if _, err := p.Handle(context.Background(), sendEnv()); err != nil {
+		t.Fatal(err)
+	}
+	if st.caidasCerradas != 1 {
+		t.Fatalf("cerradas = %d", st.caidasCerradas)
 	}
 }
