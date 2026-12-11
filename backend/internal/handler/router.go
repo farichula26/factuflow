@@ -109,6 +109,7 @@ func (s *Server) Routes() http.Handler {
 			r.Post("/integraciones/{id}/revocar", s.revocarIntegracion)
 
 			r.Get("/kpis", s.kpis)
+			r.Get("/estadisticas", s.estadisticas)
 			r.Get("/resiliencia", s.resiliencia)
 			r.Get("/validar", s.listarValidaciones)
 			r.Post("/validar", s.validarComprobante)

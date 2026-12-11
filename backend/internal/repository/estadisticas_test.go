@@ -1,0 +1,162 @@
+package repository
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/farid/factuflow/internal/domain"
+)
+
+var limaTest, _ = time.LoadLocation("America/Lima")
+
+// hoyLima: medianoche de hoy en Lima (los intentos se crean con now()).
+func hoyLima() time.Time {
+	y, m, d := time.Now().In(limaTest).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, limaTest)
+}
+
+// sembrar crea un CPE con la fecha y el origen dados y, si a != ENCOLADO, lo transiciona registrando in.
+func sembrar(t *testing.T, r *Repo, fecha time.Time, origen string, a domain.Estado, in Intento) string {
+	t.Helper()
+	ctx := context.Background()
+	c, tt := muestra()
+	c.Origen = origen
+	c, err := crear(r, c, tt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Pool.Exec(ctx, `UPDATE comprobantes SET fecha_emision=$2 WHERE id=$1`, c.ID, fecha); err != nil {
+		t.Fatal(err)
+	}
+	if a != domain.EstadoEncolado {
+		if err := r.Transicionar(ctx, c.ID, []domain.Estado{domain.EstadoEncolado}, a, Cambios{}, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c.ID
+}
+
+func aceptado() Intento { return Intento{Op: "poll", Resultado: "aceptado"} }
+
+func TestEstadisticasSerieYTasa(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	hoy := hoyLima()
+	ayer := hoy.AddDate(0, 0, -1)
+	sembrar(t, r, ayer, "ui", domain.EstadoAceptado, aceptado())
+	sembrar(t, r, ayer, "ui", domain.EstadoAceptado, aceptado())
+	sembrar(t, r, hoy, "ui", domain.EstadoAceptado, aceptado())
+	sembrar(t, r, hoy, "ui", domain.EstadoRechazado, Intento{Op: "poll", Resultado: "rechazado"})
+	sembrar(t, r, hoy, "ui", domain.EstadoEncolado, Intento{})
+
+	e, err := r.Estadisticas(context.Background(), ayer, hoy, "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Serie) != 2 {
+		t.Fatalf("serie = %+v", e.Serie)
+	}
+	a, h := e.Serie[0], e.Serie[1]
+	if a.Inicio.Format(time.DateOnly) != ayer.Format(time.DateOnly) || a.Emitidos != 2 || a.Aceptados != 2 || !a.ImportePEN.Equal(d("472")) {
+		t.Errorf("ayer = %+v", a)
+	}
+	if h.Emitidos != 3 || h.Aceptados != 1 || h.Rechazados != 1 || h.EnProceso != 1 {
+		t.Errorf("hoy = %+v", h)
+	}
+	// Ayer y hoy pueden caer en semanas distintas (lunes): con un rango de una semana completa hay un solo periodo.
+	lunes := hoy.AddDate(0, 0, -((int(hoy.Weekday()) + 6) % 7))
+	w, err := r.Estadisticas(context.Background(), lunes, hoy, "week")
+	if err != nil || len(w.Serie) != 1 || w.Serie[0].Inicio.Format(time.DateOnly) != lunes.Format(time.DateOnly) {
+		t.Fatalf("semana = %+v err=%v", w.Serie, err)
+	}
+}
+
+func TestEstadisticasTopErrores(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	hoy := hoyLima()
+	rech := func(cod, msg string) Intento {
+		return Intento{Op: "send", Resultado: "rechazado", Codigos: []string{cod}, SUNAT: []byte(`{"faults":["otro","` + msg + `"]}`)}
+	}
+	sembrar(t, r, hoy, "ui", domain.EstadoError, rech("2017", "2017: El RUC no existe"))
+	sembrar(t, r, hoy, "ui", domain.EstadoError, rech("2017", "2017: El RUC no existe (2)"))
+	sembrar(t, r, hoy, "ui", domain.EstadoError, rech("3105", "3105: x"))
+	sembrar(t, r, hoy, "ui", domain.EstadoAceptado, Intento{Op: "poll", Resultado: "aceptado", Codigos: []string{"4252"}, SUNAT: []byte(`{"notas":["4252: obs"]}`)})
+
+	e, err := r.Estadisticas(context.Background(), hoy, hoy, "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Errores) != 3 {
+		t.Fatalf("errores = %+v", e.Errores)
+	}
+	top := e.Errores[0]
+	if top.Codigo != "2017" || top.Tipo != "rechazo" || top.Cantidad != 2 || top.Comprobantes != 2 || !strings.Contains(top.UltimoMensaje, "2017") {
+		t.Errorf("top = %+v", top)
+	}
+	var obs bool
+	for _, x := range e.Errores {
+		obs = obs || (x.Codigo == "4252" && x.Tipo == "observacion" && x.UltimoMensaje == "4252: obs")
+	}
+	if !obs {
+		t.Errorf("sin observación 4252: %+v", e.Errores)
+	}
+}
+
+func TestEstadisticasTiempos(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	hoy := hoyLima()
+	id := sembrar(t, r, hoy, "ui", domain.EstadoAceptado, aceptado())
+	if _, err := pool.Exec(context.Background(), `UPDATE intentos SET created_at=(SELECT created_at FROM comprobantes WHERE id=$1) + interval '120 seconds'
+		WHERE comprobante_id=$1 AND resultado='aceptado'`, id); err != nil {
+		t.Fatal(err)
+	}
+	sembrar(t, r, hoy, "ui", domain.EstadoEnviando, Intento{Op: "send", Resultado: "transitorio", DuracionMs: 300})
+
+	e, err := r.Estadisticas(context.Background(), hoy, hoy, "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := e.Tiempos
+	if tm.AceptacionP50 == nil || *tm.AceptacionP50 != 120 || tm.Finalizados != 1 || tm.ConReintentos != 1 {
+		t.Fatalf("tiempos = %+v p50=%v", tm, tm.AceptacionP50)
+	}
+	if tm.LatenciaP50 == nil || *tm.LatenciaP50 != 300 || e.PorResultado["transitorio"] != 1 || e.PorHTTP["red"] != 1 {
+		t.Fatalf("latencia=%v por_resultado=%v por_http=%v", tm.LatenciaP50, e.PorResultado, e.PorHTTP)
+	}
+}
+
+func TestEstadisticasPorDimension(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	hoy := hoyLima()
+	sembrar(t, r, hoy, "ui", domain.EstadoAceptado, aceptado())
+	sembrar(t, r, hoy, "caja-1", domain.EstadoAceptado, aceptado())
+	sembrar(t, r, hoy, "caja-1", domain.EstadoRechazado, Intento{Op: "poll", Resultado: "rechazado"})
+
+	e, err := r.Estadisticas(context.Background(), hoy, hoy, "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Dimension{}
+	for _, x := range e.PorOrigen {
+		got[x.Clave] = x
+	}
+	if got["ui"] != (Dimension{"ui", 1, 1, 0}) || got["caja-1"] != (Dimension{"caja-1", 2, 1, 1}) {
+		t.Errorf("por origen = %+v", e.PorOrigen)
+	}
+	if len(e.PorTipo) != 1 || e.PorTipo[0].Clave != "01" || len(e.PorSerie) != 1 || e.PorSerie[0].Clave != "F001" {
+		t.Errorf("tipo=%+v serie=%+v", e.PorTipo, e.PorSerie)
+	}
+}
+
+func TestEstadisticasRangoVacio(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	e, err := r.Estadisticas(context.Background(), hoyLima(), hoyLima(), "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Serie) != 0 || len(e.Errores) != 0 || e.Tiempos.AceptacionP50 != nil || e.Tiempos.LatenciaP50 != nil ||
+		e.Serie == nil || e.Errores == nil || e.PorOrigen == nil || e.Caidas == nil {
+		t.Fatalf("vacío = %+v", e)
+	}
+}
