@@ -116,6 +116,9 @@ export interface IntentoDTO {
 	error?: string;
 	duracion_ms?: number;
 	created_at: string;
+	codigos?: string[];
+	faults?: string[];
+	notas?: string[];
 }
 
 export interface CPEResponse {
@@ -147,6 +150,7 @@ export interface CPEResponse {
 	faults?: string[];
 	notas?: string[];
 	reprocesos?: number;
+	origen?: string;
 }
 
 export interface ImpresionDTO {
