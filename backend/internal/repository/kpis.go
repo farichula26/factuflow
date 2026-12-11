@@ -70,6 +70,71 @@ func (r *Repo) OutboxPendiente(ctx context.Context) (int, error) {
 type Atascado struct {
 	ID, FileName, Estado, Nivel, Resultado, LastError string
 	UpdatedAt                                         time.Time
+	Reprocesos                                        int // solo lo llena Recurrentes
+}
+
+// ConteoPorEstado cuenta los CPE por estado (para las bandejas); los estados sin filas no aparecen.
+func (r *Repo) ConteoPorEstado(ctx context.Context) (map[domain.Estado]int, error) {
+	rows, err := r.Pool.Query(ctx, `SELECT estado, count(*) FROM comprobantes GROUP BY estado`)
+	if err != nil {
+		return nil, fmt.Errorf("contar por estado: %w", err)
+	}
+	defer rows.Close()
+	out := map[domain.Estado]int{}
+	for rows.Next() {
+		var e string
+		var n int
+		if err := rows.Scan(&e, &n); err != nil {
+			return nil, fmt.Errorf("leer conteo: %w", err)
+		}
+		out[domain.Estado(e)] = n
+	}
+	return out, rows.Err()
+}
+
+// IDsEnEstado devuelve hasta limit ids en el estado dado, el más antiguo primero (FIFO para reencolar).
+func (r *Repo) IDsEnEstado(ctx context.Context, e domain.Estado, limit int) ([]string, error) {
+	rows, err := r.Pool.Query(ctx, `SELECT id::text FROM comprobantes WHERE estado=$1 ORDER BY updated_at, correlativo LIMIT $2`, string(e), limit)
+	if err != nil {
+		return nil, fmt.Errorf("ids en %s: %w", e, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("leer id: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// UmbralReprocesos: un CPE reprocesado más veces que esto se lista en Recurrentes para buscar la causa común.
+const UmbralReprocesos = 3
+
+// Recurrentes lista los CPE con más de UmbralReprocesos reprocesos (los 200 más recientes) con su último intento.
+func (r *Repo) Recurrentes(ctx context.Context) ([]Atascado, error) {
+	// Parte de los intentos de reproceso (pocos, con índice parcial) y no de toda la tabla de comprobantes.
+	rows, err := r.Pool.Query(ctx, `WITH r AS (SELECT comprobante_id, count(*) AS n FROM intentos
+			WHERE op IN ('reenvio','edicion') GROUP BY comprobante_id HAVING count(*) > $1)
+		SELECT c.id::text, c.file_name, c.estado, COALESCE(u.nivel,''), COALESCE(u.resultado,''), COALESCE(u.error,''), c.updated_at, r.n
+		FROM r JOIN comprobantes c ON c.id = r.comprobante_id
+		LEFT JOIN LATERAL (SELECT nivel, resultado, error FROM intentos WHERE comprobante_id=c.id ORDER BY id DESC LIMIT 1) u ON true
+		ORDER BY c.updated_at DESC LIMIT 200`, UmbralReprocesos)
+	if err != nil {
+		return nil, fmt.Errorf("listar recurrentes: %w", err)
+	}
+	defer rows.Close()
+	out := []Atascado{}
+	for rows.Next() {
+		var a Atascado
+		if err := rows.Scan(&a.ID, &a.FileName, &a.Estado, &a.Nivel, &a.Resultado, &a.LastError, &a.UpdatedAt, &a.Reprocesos); err != nil {
+			return nil, fmt.Errorf("leer recurrente: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // Atascados lista los CPE en los estados dados (los 200 más recientes) con su último intento.

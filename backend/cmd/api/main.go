@@ -69,7 +69,8 @@ func run() error {
 	}
 
 	hub := &handler.Hub{}
-	proc := &kafka.Processor{Store: repo, Provider: prov, Ladder: kafka.NewLadder(cfg.RetryDelays), Notify: hub.Publish}
+	salud := &kafka.Salud{}
+	proc := &kafka.Processor{Store: repo, Provider: prov, Ladder: kafka.NewLadder(cfg.RetryDelays), Notify: hub.Publish, Salud: salud}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -88,6 +89,7 @@ func run() error {
 	}
 
 	h := handler.New(cfg, repo, prov, hub, adm)
+	h.Salud = salud
 	if cfg.GeminiAPIKey != "" {
 		ag, err := agent.New(ctx, cfg, repo, h.Validator)
 		if err != nil {

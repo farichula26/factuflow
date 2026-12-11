@@ -90,6 +90,19 @@ export const CODIGOS_COMP_VALIDACION: Record<string, string> = {
 	R7: 'Nota de crédito de recibos'
 };
 
+// Bandejas de /comprobantes: agrupaciones de estados (la cuarentena es lo que necesita a una persona).
+export const BANDEJAS = [
+	{ id: 'por-procesar', label: 'Por procesar', estados: ['ENCOLADO'] },
+	{ id: 'en-curso', label: 'En curso', estados: ['ENVIANDO', 'PENDIENTE'] },
+	{ id: 'procesados', label: 'Procesados', estados: ['ACEPTADO', 'RECHAZADO'] },
+	{ id: 'cuarentena', label: 'Cuarentena', estados: ['ERROR', 'EXCEPCION', 'DLQ'] }
+] as const;
+
+export type BandejaId = (typeof BANDEJAS)[number]['id'] | 'todas';
+
+// Un CPE reprocesado más de estas veces se marca para buscar la causa común (mismo umbral que el backend).
+export const UMBRAL_REPROCESOS = 3;
+
 export function badgeClassEstado(estado: EstadoCPE | string): string {
 	switch (estado) {
 		case 'ACEPTADO':

@@ -3,6 +3,7 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -14,6 +15,14 @@ import (
 
 // backoff entre reintentos de Handle (error de BD) o de publicación del siguiente mensaje.
 var backoff = 5 * time.Second
+
+// sondeo entre reintentos del mismo registro mientras APISUNAT no responde (ErrProveedorCaido).
+var sondeo = 30 * time.Second
+
+// maxPausas acota cuántas veces se sondea el mismo registro (~5 min con sondeo de 30 s): después va a la escalera,
+// así un documento que siempre falla no retiene el tópico. En una caída larga cada cabeza de tópico gasta su escalera
+// y puede terminar en DLQ, que se recupera con el reenvío masivo.
+var maxPausas = 10
 
 // Consumer consume un tópico con su propio grupo. Por registro: duerme hasta env.NotBefore, Handle,
 // publica Next y recién entonces hace commit del offset (at-least-once). Proc nil → solo registra (DLQ).
@@ -140,8 +149,9 @@ func (c *Consumer) procesar(ctx context.Context, cl *kgo.Client, r *kgo.Record) 
 		return false
 	}
 	var next Next
+	hctx, pausas := ctx, 0
 	for {
-		n, err := c.Proc.Handle(ctx, env)
+		n, err := c.Proc.Handle(hctx, env)
 		// Con ctx cancelado el cliente APISUNAT reporta un TransientError: no se actúa sobre ese resultado.
 		if ctx.Err() != nil {
 			return false
@@ -150,8 +160,19 @@ func (c *Consumer) procesar(ctx context.Context, cl *kgo.Client, r *kgo.Record) 
 			next = n
 			break
 		}
-		log.Error("handle falló; se reintenta el mismo registro", "err", err)
-		if !esperar(ctx, backoff) {
+		espera := backoff
+		if errors.Is(err, ErrProveedorCaido) { // el Processor ya avisó la caída; el registro queda en cabeza
+			espera = sondeo
+			if pausas++; pausas >= maxPausas {
+				log.Warn("registro retenido demasiado tiempo; pasa a la escalera de reintentos", "pausas", pausas, "err", err)
+				hctx = conEscalera(ctx)
+			} else {
+				log.Debug("APISUNAT no responde; se reintenta el mismo registro", "err", err)
+			}
+		} else {
+			log.Error("handle falló; se reintenta el mismo registro", "err", err)
+		}
+		if !esperar(ctx, espera) {
 			return false
 		}
 	}

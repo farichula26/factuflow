@@ -492,3 +492,25 @@ func TestObtenerFaultsNotasTolerante(t *testing.T) {
 		t.Fatalf("Notas = %#v", got.Notas)
 	}
 }
+
+func TestLiberarLease(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	cpe, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Reclamar(ctx, cpe.ID, time.Hour); err != nil || !ok {
+		t.Fatalf("1er reclamo: %v %v", ok, err)
+	}
+	if ok, _ := r.Reclamar(ctx, cpe.ID, time.Hour); ok {
+		t.Fatal("reclamó con lease vigente")
+	}
+	if err := r.Liberar(ctx, cpe.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Reclamar(ctx, cpe.ID, time.Hour); err != nil || !ok {
+		t.Fatalf("reclamo tras liberar: %v %v", ok, err)
+	}
+}

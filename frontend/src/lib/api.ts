@@ -1,9 +1,11 @@
 import { goto } from '$app/navigation';
 import type {
 	AgentChatMessage,
+	APIKeyDTO,
 	CPERequest,
 	CPEResponse,
 	DraftPayload,
+	ImpresionDTO,
 	KPIsResponse,
 	ResilienciaResponse,
 	SerieDTO,
@@ -121,7 +123,7 @@ export const api = {
 	obtenerCPE: (id: string) => apiFetch<CPEResponse>(`/api/cpe/${id}`),
 
 	crearCPE: (req: CPERequest) =>
-		apiFetch<{ id: string; file_name: string; estado: string; totales: TotalesDTO }>('/api/cpe', {
+		apiFetch<{ id: string; file_name: string; estado: string; totales: TotalesDTO; impresion: ImpresionDTO }>('/api/cpe', {
 			method: 'POST',
 			body: JSON.stringify(req)
 		}),
@@ -140,6 +142,21 @@ export const api = {
 			method: 'POST',
 			body: '{}'
 		}),
+
+	impresion: (id: string) => apiFetch<ImpresionDTO>(`/api/cpe/${id}/impresion`),
+
+	conteoCPE: () => apiFetch<Record<string, number>>('/api/cpe/conteo'),
+
+	reenviarDLQ: () =>
+		apiFetch<{ reencolados: number; fallidos: number }>('/api/cpe/reenviar-dlq', { method: 'POST', body: '{}' }),
+
+	integraciones: () => apiFetch<APIKeyDTO[]>('/api/integraciones'),
+
+	crearIntegracion: (nombre: string) =>
+		apiFetch<APIKeyDTO>('/api/integraciones', { method: 'POST', body: JSON.stringify({ nombre }) }),
+
+	revocarIntegracion: (id: number) =>
+		apiFetch<void>(`/api/integraciones/${id}/revocar`, { method: 'POST', body: '{}' }),
 
 	resiliencia: () => apiFetch<ResilienciaResponse>('/api/resiliencia'),
 

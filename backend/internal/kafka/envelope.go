@@ -54,7 +54,7 @@ func (l Ladder) After(env Envelope, now time.Time, lastErr string) Next {
 	return Next{Topic: l.Topics[tier], Env: env}
 }
 
-// nivel es la etiqueta del tópico por el que llegó env: "emit" o el delay del nivel ("1m", "5m", "30m").
+// nivel es la etiqueta del tópico por el que llegó env: "emit" o la espera real del nivel según RETRY_DELAYS ("1m", "2m"…).
 func (l Ladder) nivel(env Envelope) string {
 	last := len(l.Delays) - 1
 	i := min(env.Attempt, last)

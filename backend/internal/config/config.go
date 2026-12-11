@@ -99,7 +99,7 @@ func Load() (Config, error) {
 	}
 	c.IGVTasa = igv
 
-	parts := strings.Split(getenv("RETRY_DELAYS", "1m,5m,30m"), ",")
+	parts := strings.Split(getenv("RETRY_DELAYS", "1m,2m,5m"), ",")
 	if len(parts) != 3 {
 		return Config{}, fmt.Errorf("RETRY_DELAYS debe tener exactamente 3 elementos, tiene %d", len(parts))
 	}

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -92,6 +93,7 @@ type Comprobante struct {
 
 	ProviderDocumentID, XMLURL, CDRURL string
 	Version                            int
+	Origen, IdempotencyKey             string // origen: "ui" o el nombre de la integración POS; vacío → "ui"
 	Faults, Notas                      []string // respuesta de APISUNAT/SUNAT; nil si no hay
 }
 
@@ -155,6 +157,12 @@ func (c Comprobante) ValidarEstructura() error {
 	}
 	if _, ok := TiposDocIdentidad[c.Cliente.TipoDoc]; !ok {
 		return errVal("tipo de documento del cliente %q inválido", c.Cliente.TipoDoc)
+	}
+	if e := c.Cliente.Email; e != "" {
+		// Un correo inválido haría que APISUNAT rechace el envío y el CPE quede en ERROR sin llegar a SUNAT.
+		if a, err := mail.ParseAddress(e); err != nil || a.Address != e || a.Name != "" {
+			return errVal("correo del cliente %q inválido", e)
+		}
 	}
 	if c.Tipo == TipoFactura && c.Cliente.TipoDoc != "6" {
 		return errVal("la factura requiere cliente con RUC")

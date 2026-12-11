@@ -3,6 +3,7 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -28,12 +29,13 @@ func testLadder() Ladder {
 
 // fakeStore imita repository.Repo en memoria, incluida la verificación de estados de lockEstado.
 type fakeStore struct {
-	c        domain.Comprobante
-	fileName string
-	notas    []byte
-	faults   []byte
-	intentos []repository.Intento
-	lease    time.Time // lease_until; el reloj del fake es t0
+	c         domain.Comprobante
+	fileName  string
+	notas     []byte
+	faults    []byte
+	intentos  []repository.Intento
+	lease     time.Time // lease_until; el reloj del fake es t0
+	liberados int
 }
 
 func newFakeStore(estado domain.Estado) *fakeStore {
@@ -87,6 +89,14 @@ func (s *fakeStore) Transicionar(_ context.Context, _ string, desde []domain.Est
 		s.faults = set.Faults
 	}
 	s.intentos = append(s.intentos, in)
+	return nil
+}
+
+func (s *fakeStore) Liberar(_ context.Context, _ string) error {
+	s.liberados++
+	if s.c.Estado == domain.EstadoEnviando {
+		s.lease = time.Time{}
+	}
 	return nil
 }
 
@@ -285,16 +295,99 @@ func TestProcessorReenvioDesdeDLQNoDuplica(t *testing.T) {
 	}
 }
 
+// Si la búsqueda previa falla, APISUNAT está caída: el registro se retiene (error) sin enviar, sin gastar intento
+// y con el lease liberado para que el reintento del mismo registro pueda reclamar.
 func TestProcessorBusquedaTransitoriaNoEnvia(t *testing.T) {
 	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
-	pv := &findFalla{Mock: m}
-	p, _ := newProcessor(st, pv)
+	p, evs := newProcessor(st, &findFalla{Mock: m})
+	p.Salud = &Salud{}
+	n, err := p.Handle(context.Background(), sendEnv())
+	if !errors.Is(err, ErrProveedorCaido) {
+		t.Fatalf("err = %v, want ErrProveedorCaido", err)
+	}
+	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoEnviando || n != (Next{}) || len(st.intentos) != 0 {
+		t.Fatalf("sends=%d estado=%s next=%+v intentos=%d", len(m.Sends), st.c.Estado, n, len(st.intentos))
+	}
+	if st.liberados != 1 || !st.lease.IsZero() {
+		t.Fatalf("lease no liberado: liberados=%d lease=%v", st.liberados, st.lease)
+	}
+	if p.Salud.CaidaDesde() == nil || !hayEvento(*evs, "apisunat_caida") {
+		t.Fatalf("salud=%v eventos=%+v", p.Salud.CaidaDesde(), *evs)
+	}
+	// Reintento del mismo registro con APISUNAT aún caída: no vuelve a notificar la caída.
+	if _, err := p.Handle(context.Background(), sendEnv()); !errors.Is(err, ErrProveedorCaido) {
+		t.Fatalf("2º intento err = %v", err)
+	}
+	if contarEventos(*evs, "apisunat_caida") != 1 {
+		t.Fatalf("eventos de caída = %d, want 1", contarEventos(*evs, "apisunat_caida"))
+	}
+}
+
+func hayEvento(evs []Evento, detalle string) bool { return contarEventos(evs, detalle) > 0 }
+
+func contarEventos(evs []Evento, detalle string) int {
+	n := 0
+	for _, e := range evs {
+		if e.Detalle == detalle {
+			n++
+		}
+	}
+	return n
+}
+
+func TestProcessorPollCaidoNoRegistraIntento(t *testing.T) {
+	st, m, p := pollSetup(provider.Pendiente)
+	p.Salud = &Salud{}
+	m.Caido = true
+	first := t0
+	n, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "poll", FirstPollAt: &first})
+	if !errors.Is(err, ErrProveedorCaido) {
+		t.Fatalf("err = %v, want ErrProveedorCaido", err)
+	}
+	if n != (Next{}) || len(st.intentos) != 0 || st.c.Estado != domain.EstadoPendiente {
+		t.Fatalf("next=%+v intentos=%d estado=%s", n, len(st.intentos), st.c.Estado)
+	}
+}
+
+func TestProcessorSaludSeRecupera(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	p, evs := newProcessor(st, m)
+	p.Salud = &Salud{}
+	m.Caido = true
+	if _, err := p.Handle(context.Background(), sendEnv()); !errors.Is(err, ErrProveedorCaido) {
+		t.Fatalf("err = %v", err)
+	}
+	m.Caido = false
 	n, err := p.Handle(context.Background(), sendEnv())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Sends) != 0 || st.c.Estado != domain.EstadoEnviando || n.Topic != "cpe.retry.1m" || n.Env.Attempt != 1 {
-		t.Fatalf("sends=%d estado=%s next=%+v", len(m.Sends), st.c.Estado, n)
+	if n.Env.Op != "poll" || st.c.Estado != domain.EstadoPendiente || p.Salud.CaidaDesde() != nil {
+		t.Fatalf("next=%+v estado=%s salud=%v", n, st.c.Estado, p.Salud.CaidaDesde())
+	}
+	if contarEventos(*evs, "apisunat_ok") != 1 {
+		t.Fatalf("eventos = %+v", *evs)
+	}
+}
+
+// Un Send que se corta sigue por la escalera; si al reintentar APISUNAT está caída, se retiene sin reenviar.
+func TestProcessorSendCortadoLuegoCaido(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	m.FailSendN = 1
+	p, _ := newProcessor(st, m)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Topic != "cpe.retry.1m" || n.Env.Attempt != 1 {
+		t.Fatalf("next = %+v", n)
+	}
+	m.Caido = true
+	if _, err := p.Handle(context.Background(), n.Env); !errors.Is(err, ErrProveedorCaido) {
+		t.Fatalf("err = %v, want ErrProveedorCaido", err)
+	}
+	if len(m.Sends) != 1 {
+		t.Fatalf("sends = %d, want 1", len(m.Sends))
 	}
 }
 
@@ -583,5 +676,49 @@ func TestProcessorProveedorLentoAcotadoAlLease(t *testing.T) {
 				t.Fatalf("estado=%s next=%+v intento=%+v sends=%d", st.c.Estado, n, last, len(m.Sends))
 			}
 		})
+	}
+}
+
+// Un 401/403/404 de getAll o getById no es una caída: pausar por él bloquearía el tópico entero para siempre.
+type findStatus struct {
+	*mock.Mock
+	status int
+}
+
+func (f findStatus) FindBySerieNumero(context.Context, string, string, int) (*provider.Documento, error) {
+	return nil, &provider.TransientError{HTTPStatus: f.status, Err: fmt.Errorf("respuesta inesperada")}
+}
+
+func TestProcessorErrorAjenoACaidaUsaEscalera(t *testing.T) {
+	for _, status := range []int{401, 403, 404} {
+		st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+		p, _ := newProcessor(st, findStatus{Mock: m, status: status})
+		p.Salud = &Salud{}
+		n, err := p.Handle(context.Background(), sendEnv())
+		if err != nil {
+			t.Fatalf("status %d: err = %v, want escalera", status, err)
+		}
+		if n.Topic != p.Ladder.Topics[0] || len(st.intentos) != 1 || p.Salud.CaidaDesde() != nil {
+			t.Fatalf("status %d: next=%+v intentos=%d caida=%v", status, n, len(st.intentos), p.Salud.CaidaDesde())
+		}
+	}
+}
+
+// Tras muchos sondeos sobre el mismo registro el consumidor pide la escalera: un registro envenenado termina en
+// DLQ en vez de retener el tópico indefinidamente.
+func TestProcessorConEscaleraNoPausa(t *testing.T) {
+	st, m := newFakeStore(domain.EstadoEncolado), mock.New()
+	p, _ := newProcessor(st, &findFalla{Mock: m})
+	n, err := p.Handle(conEscalera(context.Background()), sendEnv())
+	if err != nil || n.Topic != p.Ladder.Topics[0] || len(m.Sends) != 0 {
+		t.Fatalf("send: next=%+v err=%v sends=%d", n, err, len(m.Sends))
+	}
+
+	st2, m2, p2 := pollSetup(provider.Pendiente)
+	m2.Caido = true
+	first := t0
+	n, err = p2.Handle(conEscalera(context.Background()), Envelope{ComprobanteID: "c1", Op: "poll", FirstPollAt: &first})
+	if err != nil || n.Topic == "" || n.Topic == p2.Ladder.DLQ || len(st2.intentos) != 1 {
+		t.Fatalf("poll: next=%+v err=%v intentos=%d", n, err, len(st2.intentos))
 	}
 }

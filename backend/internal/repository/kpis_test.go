@@ -99,3 +99,91 @@ func TestResiliencia(t *testing.T) {
 		t.Errorf("en reintento = %+v", en)
 	}
 }
+
+// reprocesar lleva el CPE a ERROR y lo reencola n veces (cada reencolado es un reproceso).
+func reprocesar(t *testing.T, r *Repo, id string, n int) {
+	t.Helper()
+	ctx := context.Background()
+	for range n {
+		if err := r.Transicionar(ctx, id, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, Cambios{}, Intento{Op: "send", Resultado: "rechazado"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Reencolar(ctx, id, []domain.Estado{domain.EstadoError}, "cpe.emit", []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestReprocesosYRecurrentes(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	cuatro, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tres, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reprocesar(t, r, cuatro.ID, 4)
+	reprocesar(t, r, tres.ID, 3)
+
+	rs, _, err := r.Listar(ctx, Filtro{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, x := range rs {
+		got[x.ID] = x.Reprocesos
+	}
+	if got[cuatro.ID] != 4 || got[tres.ID] != 3 {
+		t.Fatalf("reprocesos = %v", got)
+	}
+	rec, err := r.Recurrentes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec) != 1 || rec[0].ID != cuatro.ID || rec[0].Reprocesos != 4 {
+		t.Fatalf("recurrentes = %+v", rec)
+	}
+}
+
+func TestBandejasFiltroMultipleYConteo(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	var ids []string
+	for range 3 {
+		out, err := crear(r, c, tot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, out.ID)
+	}
+	for i, a := range []domain.Estado{domain.EstadoError, domain.EstadoDLQ} {
+		if err := r.Transicionar(ctx, ids[i], []domain.Estado{domain.EstadoEncolado}, a, Cambios{}, Intento{Op: "send"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, total, err := r.Listar(ctx, Filtro{Estado: "ERROR,DLQ"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(rs) != 2 {
+		t.Fatalf("cuarentena: total=%d filas=%d", total, len(rs))
+	}
+	conteo, err := r.ConteoPorEstado(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[domain.Estado]int{domain.EstadoEncolado: 1, domain.EstadoError: 1, domain.EstadoDLQ: 1}
+	if len(conteo) != len(want) {
+		t.Fatalf("conteo = %v", conteo)
+	}
+	for e, n := range want {
+		if conteo[e] != n {
+			t.Fatalf("conteo = %v, want %v", conteo, want)
+		}
+	}
+}

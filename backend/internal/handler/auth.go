@@ -62,6 +62,11 @@ func (s *Server) verificar(v string, now time.Time) (string, bool) {
 
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Solo las llaves de FactuYa toman este camino: un "Basic" de un proxy delante no debe anular la sesión.
+		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer fy_") {
+			s.authAPIKey(w, r, h, next)
+			return
+		}
 		ck, err := r.Cookie(cookieSesion)
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "no autenticado"})

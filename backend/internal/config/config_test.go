@@ -39,7 +39,7 @@ func TestLoad(t *testing.T) {
 			if !reflect.DeepEqual(c.KafkaBrokers, []string{"a:9092", "b:9092"}) {
 				t.Errorf("brokers = %v", c.KafkaBrokers)
 			}
-			if !reflect.DeepEqual(c.RetryDelays, []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}) {
+			if !reflect.DeepEqual(c.RetryDelays, []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute}) {
 				t.Errorf("RetryDelays = %v", c.RetryDelays)
 			}
 		}},

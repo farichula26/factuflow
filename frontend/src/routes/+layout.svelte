@@ -13,13 +13,16 @@
 	const isStandaloneCopilot = $derived(
 		page.url.pathname === '/copiloto' || page.url.pathname.startsWith('/copiloto/')
 	);
+	// La página de impresión va sin la chrome de la app y sin abrir otra conexión SSE (se carga en un iframe).
+	const isPrint = $derived(page.url.pathname.startsWith('/imprimir/'));
 
 	const navItems = [
 		{ href: '/', label: 'Panel general' },
 		{ href: '/emitir', label: 'Emitir CPE' },
 		{ href: '/comprobantes', label: 'Comprobantes' },
 		{ href: '/resiliencia', label: 'Monitor de colas y reintentos' },
-		{ href: '/validar', label: 'Validador SUNAT' }
+		{ href: '/validar', label: 'Validador SUNAT' },
+		{ href: '/integraciones', label: 'Integraciones POS' }
 	];
 
 	$effect(() => {
@@ -29,7 +32,7 @@
 			if (!alive) return;
 			if (!u) {
 				goto('/login');
-			} else {
+			} else if (!isPrint) {
 				sseStore.connect();
 			}
 		});
@@ -62,7 +65,7 @@
 			Cargando sesión fiscal...
 		</div>
 	</div>
-{:else if sessionStore.user && isStandaloneCopilot}
+{:else if sessionStore.user && (isStandaloneCopilot || isPrint)}
 	{@render children()}
 {:else if sessionStore.user}
 	<div class="flex min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)]">

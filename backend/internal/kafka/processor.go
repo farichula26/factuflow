@@ -19,6 +19,7 @@ type Store interface {
 	DocumentBody(ctx context.Context, id string) (string, []byte, error)
 	Transicionar(ctx context.Context, id string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error
 	Reclamar(ctx context.Context, id string, lease time.Duration) (bool, error)
+	Liberar(ctx context.Context, id string) error
 }
 
 // defaultLease cubre Find+Send (20 s de timeout cada uno) y queda por debajo del menor delay de producción (1m).
@@ -42,6 +43,7 @@ type Processor struct {
 	Now      func() time.Time
 	Notify   func(Evento)
 	Lease    time.Duration // 0 → defaultLease
+	Salud    *Salud        // nil → no se publica el estado de APISUNAT
 }
 
 // Handle procesa un Envelope. Devuelve error solo ante fallos de BD (el consumidor no hace commit y reintenta);
@@ -107,10 +109,17 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 	// pueden tener ya el documento en el proveedor. FindBySerieNumero ignora los EXCEPCION.
 	start := time.Now()
 	d, err := p.Provider.FindBySerieNumero(pctx, string(c.Tipo), c.Serie, c.Correlativo)
+	if esCaida(ctx, err) { // APISUNAT caída: sin poder verificar no se envía; se retiene el registro sin gastar intento
+		if lerr := p.Store.Liberar(ctx, c.ID); lerr != nil {
+			return Next{}, lerr
+		}
+		return Next{}, p.caido(err)
+	}
 	if err != nil { // sin poder verificar no se envía
 		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "transitorio", Error: "verificar existencia: " + err.Error(), HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
 		return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
 	}
+	p.arriba()
 	if d != nil {
 		return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start), "adoptado")
 	}
@@ -173,6 +182,12 @@ func (p *Processor) poll(ctx context.Context, env Envelope, c domain.Comprobante
 	}
 	start := time.Now()
 	d, err := p.Provider.Get(ctx, c.ProviderDocumentID)
+	if esCaida(ctx, err) {
+		return Next{}, p.caido(err) // APISUNAT caída: se retiene el poll sin registrar un intento por sondeo
+	}
+	if err == nil {
+		p.arriba()
+	}
 	in := repository.Intento{Op: "poll", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
 	if err != nil {
 		in.Resultado, in.Error = "transitorio", err.Error()
@@ -222,6 +237,23 @@ func (p *Processor) transicionar(ctx context.Context, id, fileName string, desde
 	}
 	p.notify(id, fileName, a, detalle, in.CreatedAt)
 	return true, nil
+}
+
+// caido marca APISUNAT como caída (notifica solo en la transición) y devuelve el error que retiene el registro.
+func (p *Processor) caido(err error) error {
+	if p.Salud != nil && p.Salud.marcarCaida(p.now()) {
+		slog.Warn("APISUNAT no responde: cola en pausa", "err", err)
+		p.notify("", "", "", "apisunat_caida", p.now())
+	}
+	return fmt.Errorf("%w: %v", ErrProveedorCaido, err)
+}
+
+// arriba marca APISUNAT como disponible tras una respuesta suya (notifica solo en la transición).
+func (p *Processor) arriba() {
+	if p.Salud != nil && p.Salud.marcarArriba() {
+		slog.Info("APISUNAT responde de nuevo: se reanuda la cola")
+		p.notify("", "", "", "apisunat_ok", p.now())
+	}
 }
 
 func (p *Processor) notify(id, fileName string, e domain.Estado, detalle string, at time.Time) {

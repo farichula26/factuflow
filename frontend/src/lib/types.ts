@@ -146,6 +146,29 @@ export interface CPEResponse {
 	intentos?: IntentoDTO[];
 	faults?: string[];
 	notas?: string[];
+	reprocesos?: number;
+}
+
+export interface ImpresionDTO {
+	emisor: { ruc: string; razon_social: string; direccion: string };
+	tipo_nombre: string;
+	numero: string;
+	comprobante: CPEResponse;
+	monto_letras: string;
+	qr_texto: string;
+	leyenda: string;
+	correo_enmascarado?: string;
+	documento_modificado?: string;
+}
+
+export interface APIKeyDTO {
+	id: number;
+	nombre: string;
+	prefijo: string;
+	created_at: string;
+	last_used_at: string | null;
+	revoked_at: string | null;
+	key?: string;
 }
 
 export interface SerieDTO {
@@ -168,6 +191,8 @@ export interface KPIsResponse {
 
 export interface ColaStatsDTO {
 	topic: string;
+	nombre: string;
+	espera_seg?: number;
 	lag: number;
 	en_espera: number;
 }
@@ -180,6 +205,7 @@ export interface AtascadoDTO {
 	resultado?: string;
 	last_error?: string;
 	updated_at: string;
+	reprocesos?: number;
 }
 
 export interface ResilienciaResponse {
@@ -188,6 +214,8 @@ export interface ResilienciaResponse {
 	outbox_pendiente: number;
 	dlq: AtascadoDTO[];
 	en_reintento: AtascadoDTO[];
+	recurrentes: AtascadoDTO[];
+	apisunat_caida_desde: string | null;
 }
 
 export interface ValidacionDTO {

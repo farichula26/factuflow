@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { api, ApiError } from '$lib/api';
 	import { badgeClassEstado, TIPOS_COMPROBANTE } from '$lib/catalogos';
+	import ApisunatCaida from '$lib/components/ApisunatCaida.svelte';
 	import CpeDrawer from '$lib/components/CpeDrawer.svelte';
 	import { sseStore } from '$lib/sse.svelte';
+	import { throttle } from '$lib/throttle';
 	import type { ResilienciaResponse, SerieDTO } from '$lib/types';
 
 	let data = $state<ResilienciaResponse | null>(null);
@@ -32,12 +34,19 @@
 		}
 	}
 
+	// Espera de un nivel de reintento (RETRY_DELAYS) en la unidad más legible: 1 min, 1 h, 45 s.
+	function duracion(seg: number): string {
+		if (seg % 3600 === 0) return `${seg / 3600} h`;
+		if (seg % 60 === 0) return `${seg / 60} min`;
+		return seg > 60 ? `${Math.floor(seg / 60)} min ${seg % 60} s` : `${seg} s`;
+	}
+
+	// Con ~7 000 CPE/día cada uno genera varios eventos: se recarga como máximo cada 2 s.
+	const recargar = throttle(() => cargar(), 2000);
+
 	$effect(() => {
 		cargar();
-		const unsub = sseStore.subscribe(() => {
-			cargar();
-		});
-		return unsub;
+		return sseStore.subscribe(recargar);
 	});
 
 	async function reencolar(id: string) {
@@ -98,11 +107,13 @@
 				Monitor de colas y reintentos
 			</h1>
 			<p class="mt-0.5 text-sm text-[var(--ink-muted)]">
-				Escalera de reintentos (1m / 5m / 30m), Dead Letter Queue y reconciliación de correlativos.
+				Reintentos por niveles, pausa automática si APISUNAT cae, Dead Letter Queue y reconciliación de correlativos.
 			</p>
 		</div>
 		<button type="button" class="btn-secondary text-xs" onclick={cargar}>Actualizar</button>
 	</div>
+
+	<ApisunatCaida desde={data?.apisunat_caida_desde ?? null} />
 
 	{#if error}
 		<div class="rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-sm text-[#991b1b]">{error}</div>
@@ -143,8 +154,11 @@
 		{:else if data && data.colas.length > 0}
 			<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
 				{#each data.colas as cola}
-					<div class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
-						<p class="font-mono-num text-xs font-semibold text-[var(--ink-primary)]">{cola.topic}</p>
+					<div class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5" title={`Tópico Kafka: ${cola.topic}`}>
+						<p class="text-sm font-semibold text-[var(--ink-primary)]">{cola.nombre}</p>
+						<p class="mt-0.5 text-xs text-[var(--ink-secondary)]">
+							{cola.espera_seg ? `Espera ${duracion(cola.espera_seg)}` : cola.nombre === 'DLQ' ? 'Revisión manual' : 'Envío inmediato'}
+						</p>
 						<div class="mt-2 flex items-baseline justify-between">
 							<span class="text-xs text-[var(--ink-muted)]">Lag</span>
 							<span class="font-mono-num text-lg font-bold text-[var(--ink-primary)]">{cola.lag}</span>
@@ -209,6 +223,45 @@
 										{busyId === item.id ? 'Reencolando...' : 'Reencolar'}
 									</button>
 								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
+	</section>
+
+	<!-- Recurrentes: el mismo CPE vuelve una y otra vez a la cuarentena -->
+	<section class="surface-card overflow-hidden">
+		<div class="border-b border-[var(--border-subtle)] px-5 py-3.5">
+			<h2 class="text-sm font-semibold text-[var(--ink-primary)]">
+				Recurrentes: más de 3 reprocesos ({data?.recurrentes.length ?? 0})
+			</h2>
+			<p class="text-xs text-[var(--ink-muted)]">
+				Comprobantes reenviados o corregidos más de tres veces. Revisa si comparten la causa: cliente, serie o tipo de
+				error.
+			</p>
+		</div>
+		{#if !data || data.recurrentes.length === 0}
+			<div class="p-6 text-center text-xs text-[var(--ink-muted)]">Ningún comprobante supera los tres reprocesos.</div>
+		{:else}
+			<div class="overflow-x-auto">
+				<table class="w-full text-left text-xs">
+					<thead class="bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+						<tr>
+							<th class="px-4 py-2.5 font-medium">FileName</th>
+							<th class="px-4 py-2.5 font-medium">Estado</th>
+							<th class="px-4 py-2.5 font-medium text-right">Reprocesos</th>
+							<th class="px-4 py-2.5 font-medium">Último error</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y divide-[var(--border-subtle)]">
+						{#each data.recurrentes as item (item.id)}
+							<tr class="row-hover cursor-pointer" onclick={() => (selectedCpeId = item.id)}>
+								<td class="font-mono-num px-4 py-2.5 font-semibold text-[var(--accent)]">{item.file_name}</td>
+								<td class="px-4 py-2.5"><span class={badgeClassEstado(item.estado)}>{item.estado}</span></td>
+								<td class="font-mono-num px-4 py-2.5 text-right font-semibold text-[#92400e]">{item.reprocesos}</td>
+								<td class="max-w-md truncate px-4 py-2.5 text-[var(--ink-muted)]">{item.last_error || '—'}</td>
 							</tr>
 						{/each}
 					</tbody>

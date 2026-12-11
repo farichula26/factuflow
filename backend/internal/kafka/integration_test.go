@@ -360,3 +360,149 @@ func TestConsumerDescartaMensajeInvalido(t *testing.T) {
 		})
 	}
 }
+
+// Con APISUNAT caída los CPE quedan retenidos en la cola (sin envíos, sin DLQ, sin intentos gastados) y salen
+// todos, una sola vez cada uno, cuando vuelve. El orden global no se afirma: Kafka solo ordena por partición.
+func TestCaidaRetieneSinGastarIntentos(t *testing.T) {
+	repo, brokers := testRepo(t), testBrokers(t)
+	colas, _ := testColas(t, brokers)
+	ladder := NewLadder([]time.Duration{time.Second, 2 * time.Second, 3 * time.Second})
+	ladder.Topics = [3]string{colas[1].Topic, colas[2].Topic, colas[3].Topic}
+	ladder.DLQ = colas[4].Topic
+	// Una caída corta: el tope de sondeos (maxPausas) no debe alcanzarse aquí; lo prueba TestCaidaPersistenteNoRetieneElTopico.
+	vs, vm := sondeo, maxPausas
+	sondeo, maxPausas = 50*time.Millisecond, 1000
+	t.Cleanup(func() { sondeo, maxPausas = vs, vm })
+
+	prod, err := NewProducer(brokers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prod.Close()
+	pv := mock.New()
+	pv.Caido = true
+	salud := &Salud{}
+	proc := &Processor{Store: repo, Provider: pv, Ladder: ladder, Salud: salud}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	wg.Add(1)
+	go func() { defer wg.Done(); (&Relay{Repo: repo, Client: prod}).Run(ctx) }()
+	for _, c := range Consumidores(brokers, proc, prod, colas...) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := c.Run(ctx); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+
+	var ids []string
+	for range 5 {
+		ids = append(ids, crearCPE(t, repo, colas[0].Topic).ID)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for salud.CaidaDesde() == nil && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if salud.CaidaDesde() == nil {
+		t.Fatal("la caída no se detectó")
+	}
+	time.Sleep(time.Second)
+	if n := len(pv.Sends); n != 0 {
+		t.Fatalf("hubo %d envíos con APISUNAT caída", n)
+	}
+
+	pv.Caido = false
+	deadline = time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		listos := 0
+		for _, id := range ids {
+			c, _, err := repo.Obtener(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Estado == domain.EstadoDLQ {
+				t.Fatalf("CPE %s terminó en DLQ", id)
+			}
+			if c.Estado == domain.EstadoPendiente || c.Estado == domain.EstadoAceptado {
+				listos++
+			}
+		}
+		if listos == len(ids) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if len(pv.Sends) != len(ids) {
+		t.Fatalf("envíos = %d, want %d (uno por CPE)", len(pv.Sends), len(ids))
+	}
+	if salud.CaidaDesde() != nil {
+		t.Fatal("salud sigue caída tras la recuperación")
+	}
+	for _, id := range ids {
+		ins, err := repo.Intentos(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, in := range ins {
+			if in.Op == "send" && in.Resultado != "ok" {
+				t.Fatalf("CPE %s gastó un intento fallido: %+v", id, in)
+			}
+		}
+	}
+}
+
+// Un registro que falla con "caída" más de maxPausas veces pasa a la escalera: no retiene el tópico para siempre.
+func TestCaidaPersistenteNoRetieneElTopico(t *testing.T) {
+	repo, brokers := testRepo(t), testBrokers(t)
+	colas, _ := testColas(t, brokers)
+	ladder := NewLadder([]time.Duration{time.Second, 2 * time.Second, 3 * time.Second})
+	ladder.Topics = [3]string{colas[1].Topic, colas[2].Topic, colas[3].Topic}
+	ladder.DLQ = colas[4].Topic
+	vs, vm := sondeo, maxPausas
+	sondeo, maxPausas = 50*time.Millisecond, 3
+	t.Cleanup(func() { sondeo, maxPausas = vs, vm })
+
+	prod, err := NewProducer(brokers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prod.Close()
+	pv := mock.New()
+	pv.Caido = true
+	proc := &Processor{Store: repo, Provider: pv, Ladder: ladder, Salud: &Salud{}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	wg.Add(1)
+	go func() { defer wg.Done(); (&Relay{Repo: repo, Client: prod}).Run(ctx) }()
+	for _, c := range Consumidores(brokers, proc, prod, colas...) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := c.Run(ctx); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+
+	id := crearCPE(t, repo, colas[0].Topic).ID
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		ins, err := repo.Intentos(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, in := range ins {
+			if in.Op == "send" && in.Resultado == "transitorio" {
+				return // pasó a la escalera
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("el registro sigue retenido: no pasó a la escalera tras maxPausas sondeos")
+}

@@ -1,0 +1,87 @@
+package handler
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/provider/apisunat"
+)
+
+// ImpresionDTO es todo lo necesario para la representación impresa local (ticket 80 mm o A4), sin APISUNAT.
+// La usan la página /imprimir del frontend y los POS (viene también en la respuesta de POST /api/cpe).
+type ImpresionDTO struct {
+	Emisor            EmisorDTO   `json:"emisor"`
+	TipoNombre        string      `json:"tipo_nombre"`
+	Numero            string      `json:"numero"`
+	Comprobante       CPEResponse `json:"comprobante"`
+	MontoLetras       string      `json:"monto_letras"`
+	QRTexto           string      `json:"qr_texto"`
+	Leyenda           string      `json:"leyenda"`
+	CorreoEnmascarado string      `json:"correo_enmascarado,omitempty"`
+	// Notas de crédito/débito: número del comprobante que modifican (el motivo va en comprobante.referencia).
+	DocumentoModificado string `json:"documento_modificado,omitempty"`
+}
+
+type EmisorDTO struct {
+	RUC         string `json:"ruc"`
+	RazonSocial string `json:"razon_social"`
+	Direccion   string `json:"direccion"`
+}
+
+var tipoNombre = map[domain.TipoComprobante]string{
+	domain.TipoFactura: "FACTURA ELECTRÓNICA", domain.TipoBoleta: "BOLETA DE VENTA ELECTRÓNICA",
+	domain.TipoNotaCredito: "NOTA DE CRÉDITO ELECTRÓNICA", domain.TipoNotaDebito: "NOTA DE DÉBITO ELECTRÓNICA",
+}
+
+func (s *Server) impresion(c domain.Comprobante, t domain.Totales) ImpresionDTO {
+	nombre := tipoNombre[c.Tipo]
+	return ImpresionDTO{
+		Emisor:      EmisorDTO{RUC: s.Cfg.EmisorRUC, RazonSocial: s.Cfg.EmisorRazonSocial, Direccion: s.Cfg.EmisorDireccion},
+		TipoNombre:  nombre,
+		Numero:      fmt.Sprintf("%s-%08d", c.Serie, c.Correlativo),
+		Comprobante: s.detalle(c, t, nil),
+		MontoLetras: apisunat.MontoEnLetras(t.Total, c.Moneda),
+		QRTexto:     qrTexto(s.Cfg.EmisorRUC, c, t),
+		// shortcut: leyenda y QR sin hash de firma, ajustar cuando el contador valide el texto (A2)
+		Leyenda:             "Representación impresa de la " + strings.ToLower(nombre) + ". Consulte su validez en sunat.gob.pe",
+		CorreoEnmascarado:   enmascararCorreo(c.Cliente.Email),
+		DocumentoModificado: documentoModificado(c),
+	}
+}
+
+func documentoModificado(c domain.Comprobante) string {
+	if c.Referencia == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s-%08d", c.Referencia.Serie, c.Referencia.Correlativo)
+}
+
+// impresionCPE: GET /api/cpe/{id}/impresion.
+func (s *Server) impresionCPE(w http.ResponseWriter, r *http.Request) {
+	c, t, err := s.Repo.Obtener(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.impresion(c, t))
+}
+
+// qrTexto arma el contenido del QR de la representación impresa: RUC|TIPO|SERIE|NUMERO|IGV|TOTAL|FECHA|TIPODOC|NUMDOC|.
+func qrTexto(ruc string, c domain.Comprobante, t domain.Totales) string {
+	return strings.Join([]string{ruc, string(c.Tipo), c.Serie, fmt.Sprintf("%08d", c.Correlativo),
+		t.IGV.StringFixed(2), t.Total.StringFixed(2), c.FechaEmision.Format(time.DateOnly), c.Cliente.TipoDoc, c.Cliente.NumDoc, ""}, "|")
+}
+
+// enmascararCorreo deja la primera letra y el dominio: "juan@gmail.com" → "j***@gmail.com" (dato personal en papel).
+func enmascararCorreo(s string) string {
+	local, dominio, ok := strings.Cut(s, "@")
+	if !ok || local == "" {
+		return ""
+	}
+	return string([]rune(local)[:1]) + "***@" + dominio
+}

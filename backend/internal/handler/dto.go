@@ -150,6 +150,7 @@ type CPEResponse struct {
 	Intentos        []IntentoDTO     `json:"intentos,omitempty"`
 	Faults          []string         `json:"faults,omitempty"`
 	Notas           []string         `json:"notas,omitempty"`
+	Reprocesos      int              `json:"reprocesos,omitempty"`
 }
 
 // fecha parsea "YYYY-MM-DD" como medianoche en Lima.

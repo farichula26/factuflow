@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"io/fs"
 	"testing"
+
+	"github.com/farid/factuflow/migrations"
 )
 
 func TestMigrate(t *testing.T) {
@@ -11,9 +14,13 @@ func TestMigrate(t *testing.T) {
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("segunda migración: %v", err)
 	}
+	archivos, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != 4 {
-		t.Fatalf("schema_migrations filas = %d, err = %v", n, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != len(archivos) {
+		t.Fatalf("schema_migrations filas = %d, want %d, err = %v", n, len(archivos), err)
 	}
 	for _, tbl := range []string{"series", "comprobantes", "comprobante_items", "comprobante_cuotas", "intentos", "outbox", "validaciones"} {
 		var ok bool

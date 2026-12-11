@@ -160,3 +160,24 @@ func TestTipoOperacion(t *testing.T) {
 		t.Fatal("2001")
 	}
 }
+
+func TestValidarCorreo(t *testing.T) {
+	tests := []struct {
+		email   string
+		wantErr bool
+	}{
+		{"", false},
+		{"ana@correo.pe", false},
+		{"ana@", true},
+		{"ana correo.pe", true},
+		{"Ana <ana@correo.pe>", true},
+	}
+	for _, tt := range tests {
+		c := facturaValida()
+		c.Cliente.Email = tt.email
+		err := c.ValidarEstructura()
+		if tt.wantErr != (err != nil) || (err != nil && !errors.Is(err, ErrValidacion)) {
+			t.Errorf("email %q: err = %v, wantErr %v", tt.email, err, tt.wantErr)
+		}
+	}
+}

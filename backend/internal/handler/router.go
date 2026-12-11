@@ -18,6 +18,7 @@ import (
 	"github.com/farid/factuflow/internal/agent"
 	"github.com/farid/factuflow/internal/config"
 	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/kafka"
 	"github.com/farid/factuflow/internal/provider"
 	"github.com/farid/factuflow/internal/repository"
 	"github.com/farid/factuflow/internal/sunatvalidator"
@@ -42,6 +43,7 @@ type Server struct {
 	HTTP      *http.Client // descarga de XML/CDR desde el almacenamiento de APISUNAT
 	Validator *sunatvalidator.Client
 	Agent     *agent.Copilot
+	Salud     *kafka.Salud // nil → resiliencia informa apisunat_caida_desde: null
 
 	throttle throttle
 }
@@ -88,16 +90,23 @@ func (s *Server) Routes() http.Handler {
 
 			r.Get("/cpe", s.listarCPE)
 			r.Post("/cpe", s.crearCPE)
+			r.Get("/cpe/conteo", s.conteoCPE)
+			r.Post("/cpe/reenviar-dlq", s.reenviarDLQ)
 			r.Get("/cpe/{id}", s.obtenerCPE)
 			r.Put("/cpe/{id}", s.editarCPE)
 			r.Post("/cpe/{id}/reenviar", s.reenviarCPE)
 			r.Get("/cpe/{id}/pdf", s.pdfCPE)
+			r.Get("/cpe/{id}/impresion", s.impresionCPE)
 			r.Get("/cpe/{id}/xml", s.archivoCPE("xml"))
 			r.Get("/cpe/{id}/cdr", s.archivoCPE("cdr"))
 
 			r.Get("/series", s.listarSeries)
 			r.Post("/series", s.crearSerie)
 			r.Post("/series/{id}/reconciliar", s.reconciliarSerie)
+
+			r.Get("/integraciones", s.listarIntegraciones)
+			r.Post("/integraciones", s.crearIntegracion)
+			r.Post("/integraciones/{id}/revocar", s.revocarIntegracion)
 
 			r.Get("/kpis", s.kpis)
 			r.Get("/resiliencia", s.resiliencia)

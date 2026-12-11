@@ -1,10 +1,65 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { api, ApiError } from '$lib/api';
-	import { badgeClassEstado, TIPOS_COMPROBANTE } from '$lib/catalogos';
+	import { BANDEJAS, badgeClassEstado, TIPOS_COMPROBANTE, UMBRAL_REPROCESOS, type BandejaId } from '$lib/catalogos';
 	import CpeDrawer from '$lib/components/CpeDrawer.svelte';
 	import { sseStore } from '$lib/sse.svelte';
+	import { throttle } from '$lib/throttle';
 	import type { CPEResponse } from '$lib/types';
+
+	let bandeja = $state<BandejaId>('todas');
+	let conteo = $state<Record<string, number>>({});
+	let confirmarDLQ = $state(false);
+	let reenviando = $state(false);
+	let avisoDLQ = $state('');
+
+	const enDLQ = $derived(conteo['DLQ'] ?? 0);
+
+	function totalBandeja(estados: readonly string[]): number {
+		return estados.reduce((n, e) => n + (conteo[e] ?? 0), 0);
+	}
+
+	async function cargarConteo() {
+		try {
+			conteo = await api.conteoCPE();
+		} catch {
+			// el conteo es auxiliar: el listado muestra su propio error
+		}
+	}
+
+	function elegirBandeja(id: BandejaId) {
+		bandeja = id;
+		estado = '';
+		offset = 0;
+		confirmarDLQ = false;
+		avisoDLQ = '';
+		cargar();
+	}
+
+	async function reenviarDLQ() {
+		reenviando = true;
+		avisoDLQ = '';
+		try {
+			const r = await api.reenviarDLQ();
+			avisoDLQ =
+				r.fallidos > 0
+					? `${r.reencolados} reencolados; ${r.fallidos} cambiaron de estado antes de reencolarse.`
+					: `${r.reencolados} comprobantes reencolados a la cola de emisión.`;
+			confirmarDLQ = false;
+			recargar();
+		} catch (e) {
+			avisoDLQ = e instanceof ApiError ? e.message : 'No se pudo reenviar la DLQ.';
+		} finally {
+			reenviando = false;
+		}
+	}
+
+	const recargarConteo = throttle(() => cargarConteo(), 2000);
+
+	const recargar = throttle(() => {
+		cargar();
+		cargarConteo();
+	}, 2000);
 
 	let items = $state<CPEResponse[]>([]);
 	let total = $state(0);
@@ -28,7 +83,7 @@
 		try {
 			const res = await api.listarCPE({
 				tipo: tipo || undefined,
-				estado: estado || undefined,
+				estado: estado || BANDEJAS.find((b) => b.id === bandeja)?.estados.join(',') || undefined,
 				serie: serie.trim().toUpperCase() || undefined,
 				cliente: cliente.trim() || undefined,
 				desde: desde || undefined,
@@ -49,7 +104,9 @@
 		const ver = page.url.searchParams.get('ver');
 		if (ver) selectedId = ver;
 		cargar();
+		cargarConteo();
 		const unsub = sseStore.subscribe((ev) => {
+			if (!ev.comprobante_id) return; // eventos de salud de APISUNAT: no cambian el listado
 			let updated = false;
 			items = items.map((row) => {
 				if (row.id === ev.comprobante_id) {
@@ -58,10 +115,10 @@
 				}
 				return row;
 			});
-			if (!updated) {
-				cargar();
-			} else if (ev.estado === 'ACEPTADO' || ev.estado === 'RECHAZADO' || ev.estado === 'EXCEPCION') {
-				cargar();
+			if (!updated || ev.estado === 'ACEPTADO' || ev.estado === 'RECHAZADO' || ev.estado === 'EXCEPCION') {
+				recargar();
+			} else {
+				recargarConteo();
 			}
 		});
 		return unsub;
@@ -90,11 +147,57 @@
 		<a href="/emitir" class="btn-primary text-xs">Nuevo comprobante</a>
 	</div>
 
+	<!-- Bandejas: agrupan los estados por lo que hay que hacer con ellos -->
+	<nav class="bandejas" aria-label="Bandejas">
+		<button type="button" aria-pressed={bandeja === 'todas'} onclick={() => elegirBandeja('todas')}>Todas</button>
+		{#each BANDEJAS as b (b.id)}
+			<button
+				type="button"
+				aria-pressed={bandeja === b.id}
+				class:alerta={b.id === 'cuarentena' && totalBandeja(b.estados) > 0}
+				onclick={() => elegirBandeja(b.id)}
+			>
+				{b.label}
+				<span class="font-mono-num cuenta">{totalBandeja(b.estados)}</span>
+			</button>
+		{/each}
+	</nav>
+
+	{#if bandeja === 'cuarentena'}
+		<div class="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+			<p class="text-[var(--ink-secondary)]">
+				Revisa y corrige los comprobantes en ERROR o EXCEPCION. Los que están en DLQ agotaron sus reintentos y se pueden
+				reencolar en bloque conservando su número.
+			</p>
+			{#if confirmarDLQ}
+				<div class="flex items-center gap-2" role="group" aria-label="Confirmar reenvío de la DLQ">
+					<span class="text-xs text-[var(--ink-secondary)]">
+						¿Reencolar <span class="font-mono-num">{enDLQ}</span> comprobantes en DLQ?
+					</span>
+					<button type="button" class="btn-primary text-xs" disabled={reenviando} onclick={reenviarDLQ}>
+						{reenviando ? 'Reencolando…' : 'Reencolar'}
+					</button>
+					<button type="button" class="btn-secondary text-xs" disabled={reenviando} onclick={() => (confirmarDLQ = false)}>
+						Cancelar
+					</button>
+				</div>
+			{:else}
+				<button type="button" class="btn-secondary text-xs" disabled={enDLQ === 0} onclick={() => (confirmarDLQ = true)}>
+					Reenviar todos los DLQ
+				</button>
+			{/if}
+		</div>
+		{#if avisoDLQ}
+			<p class="text-xs text-[var(--ink-secondary)]" role="status">{avisoDLQ}</p>
+		{/if}
+	{/if}
+
 	<!-- Filtros -->
 	<form
 		class="surface-card grid grid-cols-1 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-6"
 		onsubmit={(e) => {
 			e.preventDefault();
+			if (estado) bandeja = 'todas'; // un estado elegido a mano manda sobre la bandeja
 			offset = 0;
 			cargar();
 		}}
@@ -164,7 +267,7 @@
 					<tbody class="divide-y divide-[var(--border-subtle)]">
 						{#each items as c (c.id)}
 							<tr class="row-hover cursor-pointer" onclick={() => (selectedId = c.id)}>
-								<td class="font-mono-num px-4 py-2.5 text-xs font-semibold text-[var(--accent)]">
+								<td class="font-mono-num px-4 py-2.5 text-xs font-semibold whitespace-nowrap text-[var(--accent)]">
 									{c.serie}-{String(c.correlativo).padStart(8, '0')}
 								</td>
 								<td class="px-4 py-2.5 text-xs">{TIPOS_COMPROBANTE[c.tipo] ?? c.tipo}</td>
@@ -172,12 +275,17 @@
 									<div class="font-medium text-[var(--ink-primary)]">{c.cliente.nombre}</div>
 									<div class="font-mono-num text-[11px] text-[var(--ink-muted)]">{c.cliente.num_doc}</div>
 								</td>
-								<td class="font-mono-num px-4 py-2.5 text-xs">{c.fecha_emision}</td>
-								<td class="font-mono-num px-4 py-2.5 text-right text-xs font-semibold">
+								<td class="font-mono-num px-4 py-2.5 text-xs whitespace-nowrap">{c.fecha_emision}</td>
+								<td class="font-mono-num px-4 py-2.5 text-right text-xs font-semibold whitespace-nowrap">
 									{c.moneda} {c.total ?? '0.00'}
 								</td>
 								<td class="px-4 py-2.5">
 									<span class={badgeClassEstado(c.estado)}>{c.estado}</span>
+									{#if (c.reprocesos ?? 0) > UMBRAL_REPROCESOS}
+										<span class="recurrente" title="Más de {UMBRAL_REPROCESOS} reprocesos: revisar si hay un problema recurrente">
+											Reprocesado {c.reprocesos} veces
+										</span>
+									{/if}
 								</td>
 								<td class="px-4 py-2.5 text-right text-[11px] text-[var(--ink-muted)]">
 									{[c.tiene_pdf ? 'PDF' : null, c.tiene_xml ? 'XML' : null, c.tiene_cdr ? 'CDR' : null]
@@ -224,3 +332,60 @@
 </div>
 
 <CpeDrawer cpeId={selectedId} onClose={() => (selectedId = null)} onUpdated={cargar} />
+
+<style>
+	.bandejas {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem;
+		border-bottom: 1px solid var(--border-subtle);
+	}
+	.bandejas button {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		margin-bottom: -1px;
+		padding: 0.5rem 0.875rem;
+		font-size: 0.8125rem;
+		font-weight: 500;
+		color: var(--ink-muted);
+		border-bottom: 2px solid transparent;
+		transition:
+			color var(--dur-ui) var(--ease-out),
+			border-color var(--dur-ui) var(--ease-out);
+	}
+	.bandejas button:hover {
+		color: var(--ink-primary);
+	}
+	.bandejas button[aria-pressed='true'] {
+		color: var(--accent);
+		font-weight: 600;
+		border-bottom-color: var(--accent);
+	}
+	.cuenta {
+		min-width: 1.5rem;
+		padding: 0 0.375rem;
+		font-size: 0.6875rem;
+		line-height: 1.25rem;
+		text-align: center;
+		color: var(--ink-secondary);
+		background: var(--bg-subtle);
+		border-radius: 999px;
+	}
+	.bandejas button[aria-pressed='true'] .cuenta {
+		color: var(--accent);
+		background: var(--accent-tint);
+	}
+	.bandejas button.alerta .cuenta {
+		color: #991b1b;
+		background: #fef2f2;
+	}
+	.recurrente {
+		display: block;
+		margin-top: 0.25rem;
+		font-size: 0.6875rem;
+		font-weight: 600;
+		white-space: nowrap;
+		color: #92400e;
+	}
+</style>

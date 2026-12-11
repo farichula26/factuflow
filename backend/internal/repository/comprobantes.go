@@ -1,13 +1,16 @@
 package repository
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
 
 	"github.com/farid/factuflow/internal/domain"
@@ -85,6 +88,7 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 	if err != nil {
 		return c, err
 	}
+	var existente string
 	err = r.inTx(ctx, func(tx pgx.Tx) error {
 		var ultimo int
 		var bloqueada, activa bool
@@ -94,6 +98,21 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 		}
 		if bloqueada || !activa { // una serie inactiva no se verifica al arrancar: emitir en ella podría chocar
 			return fmt.Errorf("serie %s: %w", c.Serie, domain.ErrSerieBloqueada)
+		}
+		if c.Origen == "" {
+			c.Origen = "ui"
+		}
+		// Bajo el lock de la serie: dos reintentos del mismo POS sobre la misma serie quedan serializados.
+		if c.IdempotencyKey != "" {
+			var id string
+			err := tx.QueryRow(ctx, `SELECT id::text FROM comprobantes WHERE origen=$1 AND idempotency_key=$2`, c.Origen, c.IdempotencyKey).Scan(&id)
+			if err == nil {
+				existente = id
+				return ErrIdempotente
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("buscar idempotency key: %w", err)
+			}
 		}
 		c.Correlativo = ultimo + 1
 		body, err := documentBody(c)
@@ -114,12 +133,15 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 		if err := tx.QueryRow(ctx, `INSERT INTO comprobantes
 			(tipo, serie, correlativo, file_name, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc, cliente_nombre, cliente_email,
 			 gravada, exonerada, inafecta, igv, total, estado, document_body, ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc,
-			 tipo_operacion, tipo_cambio, forma_pago, descuento_global, detraccion, retencion, percepcion, neto_pendiente, total_con_percepcion)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,$12,$13,$14,$15,'ENCOLADO',$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
+			 tipo_operacion, tipo_cambio, forma_pago, descuento_global, detraccion, retencion, percepcion, neto_pendiente, total_con_percepcion,
+			 origen, idempotency_key)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,$12,$13,$14,$15,'ENCOLADO',$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,
+			 $31,NULLIF($32,''))
 			RETURNING id::text`,
 			string(c.Tipo), c.Serie, c.Correlativo, fileName, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
 			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, body, refTipo, refSerie, refCorr, motCod, motDesc,
-			c.TipoOperacion(), tc, c.FormaPago, t.DescuentoGlobal, det, ret, per, t.NetoPendiente, t.TotalConPercepcion).Scan(&c.ID); err != nil {
+			c.TipoOperacion(), tc, c.FormaPago, t.DescuentoGlobal, det, ret, per, t.NetoPendiente, t.TotalConPercepcion,
+			c.Origen, c.IdempotencyKey).Scan(&c.ID); err != nil {
 			return fmt.Errorf("insertar comprobante: %w", err)
 		}
 		if err := guardarDetalle(ctx, tx, c.ID, c, t); err != nil {
@@ -138,11 +160,27 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 		c.Version = 1
 		return nil
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "comprobantes_idem_idx" {
+		// Carrera entre series distintas con la misma clave: la otra transacción ganó.
+		if err := r.Pool.QueryRow(ctx, `SELECT id::text FROM comprobantes WHERE origen=$1 AND idempotency_key=$2`,
+			cmp.Or(c.Origen, "ui"), c.IdempotencyKey).Scan(&existente); err != nil {
+			return domain.Comprobante{}, fmt.Errorf("leer comprobante idempotente: %w", err)
+		}
+		err = ErrIdempotente
+	}
+	if errors.Is(err, ErrIdempotente) {
+		return domain.Comprobante{ID: existente}, ErrIdempotente
+	}
 	if err != nil {
 		return domain.Comprobante{}, err
 	}
 	return c, nil
 }
+
+// ErrIdempotente: ya existe un CPE con el mismo (origen, Idempotency-Key). CrearComprobante lo devuelve junto con un
+// Comprobante que solo trae el ID del existente; no se reservó correlativo.
+var ErrIdempotente = errors.New("idempotency-key ya usada")
 
 const selectCols = `id::text, tipo, serie, correlativo, fecha_emision, moneda, COALESCE(tipo_cambio,0), cliente_tipo_doc, cliente_num_doc,
 	cliente_nombre, COALESCE(cliente_email,''), gravada, exonerada, inafecta, igv, total, descuento_global, forma_pago, estado,
@@ -239,7 +277,8 @@ func (r *Repo) DocumentBody(ctx context.Context, id string) (string, []byte, err
 // Resumen es una fila del listado: el comprobante sin ítems más su total.
 type Resumen struct {
 	domain.Comprobante
-	Total decimal.Decimal
+	Total      decimal.Decimal
+	Reprocesos int // reenvíos + ediciones (intentos 'reenvio'/'edicion')
 }
 
 // Listar devuelve la página pedida (sin ítems) y el total que cumple el filtro.
@@ -256,8 +295,8 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	if f.Serie != "" {
 		add("serie=$%d", f.Serie)
 	}
-	if f.Estado != "" {
-		add("estado=$%d", f.Estado)
+	if f.Estado != "" { // uno o varios separados por coma (bandejas)
+		add("estado = ANY(string_to_array($%d, ','))", f.Estado)
 	}
 	if f.Cliente != "" {
 		add("(cliente_nombre ILIKE '%%'||$%[1]d||'%%' OR cliente_num_doc=$%[1]d)", f.Cliente)
@@ -281,7 +320,8 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	}
 	args = append(args, f.Limit, f.Offset)
 	rows, err := r.Pool.Query(ctx, fmt.Sprintf(`SELECT id::text, tipo, serie, correlativo, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc,
-		cliente_nombre, estado, version, COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), total FROM comprobantes%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
+		cliente_nombre, estado, version, COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), total,
+		(SELECT count(*) FROM intentos i WHERE i.comprobante_id=c.id AND i.op IN ('reenvio','edicion')) FROM comprobantes c%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listar comprobantes: %w", err)
 	}
@@ -290,7 +330,7 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	for rows.Next() {
 		var c Resumen
 		var tipo, estado string
-		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version, &c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Total); err != nil {
+		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version, &c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Total, &c.Reprocesos); err != nil {
 			return nil, 0, fmt.Errorf("leer comprobante: %w", err)
 		}
 		c.Tipo, c.Estado = domain.TipoComprobante(tipo), domain.Estado(estado)
@@ -342,6 +382,15 @@ func (r *Repo) Reclamar(ctx context.Context, id string, lease time.Duration) (bo
 		return false, fmt.Errorf("reclamar %s: %w", id, err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// Liberar suelta el lease de un CPE en ENVIANDO sin cambiar su estado: lo usa el processor cuando APISUNAT no
+// responde, para que el reintento del mismo registro pueda volver a reclamarlo.
+func (r *Repo) Liberar(ctx context.Context, id string) error {
+	if _, err := r.Pool.Exec(ctx, `UPDATE comprobantes SET lease_until=NULL WHERE id=$1 AND estado='ENVIANDO'`, id); err != nil {
+		return fmt.Errorf("liberar %s: %w", id, err)
+	}
+	return nil
 }
 
 // reenviables restringe desde a {ERROR, EXCEPCION, DLQ}, sin importar lo que pase el llamador.

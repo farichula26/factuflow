@@ -13,6 +13,7 @@
 		TIPOS_DOC_IDENTIDAD,
 		UNIDADES_MEDIDA
 	} from '$lib/catalogos';
+	import ApisunatCaida from '$lib/components/ApisunatCaida.svelte';
 	import { draftStore } from '$lib/draft.svelte';
 	import { sessionStore } from '$lib/session.svelte';
 	import { sseStore } from '$lib/sse.svelte';
@@ -87,6 +88,14 @@
 	let submitting = $state(false);
 	let errorMsg = $state('');
 	let emitido = $state<{ id: string; file_name: string; estado: string } | null>(null);
+	// Ticket local: un iframe fuera de vista carga /imprimir y abre el diálogo de impresión (sin ventanas emergentes).
+	let ticketId = $state<string | null>(null);
+	let impresiones = $state(0);
+
+	function imprimirTicket(id: string) {
+		ticketId = id;
+		impresiones++;
+	}
 
 	function letraRequerida(): 'F' | 'B' {
 		if (tipo === '03') return 'B';
@@ -193,11 +202,26 @@
 		}
 	}
 
+	// Aviso al cajero si APISUNAT está caída: puede seguir emitiendo, el envío queda en cola.
+	let caidaDesde = $state<string | null>(null);
+
+	async function cargarSalud() {
+		try {
+			caidaDesde = (await api.resiliencia()).apisunat_caida_desde;
+		} catch {
+			// el aviso es auxiliar: sin datos no se muestra
+		}
+	}
+
 	$effect(() => {
 		cargarDatos();
+		cargarSalud();
 		const unsub = sseStore.subscribe((ev) => {
 			if (emitido && ev.comprobante_id === emitido.id) {
 				emitido = { ...emitido, estado: ev.estado };
+			}
+			if (ev.detalle === 'apisunat_caida' || ev.detalle === 'apisunat_ok') {
+				cargarSalud();
 			}
 		});
 		return unsub;
@@ -347,6 +371,7 @@
 				? await api.editarCPE(editId, requestPayload)
 				: await api.crearCPE(requestPayload);
 			emitido = res;
+			if (!editId) imprimirTicket(res.id);
 		} catch (err) {
 			errorMsg = err instanceof ApiError ? err.message : 'Error al enviar el comprobante.';
 		} finally {
@@ -369,6 +394,8 @@
 		</div>
 	</div>
 
+	<ApisunatCaida desde={caidaDesde} compacto />
+
 	{#if emitido}
 		<div
 			class="surface-card flex flex-wrap items-center justify-between gap-4 border-[#a7f3d0] bg-[#ecfdf5] p-4 text-sm text-[#065f46]"
@@ -381,7 +408,10 @@
 				</span>
 			</div>
 			<div class="flex items-center gap-2">
-				<a href={`/comprobantes?ver=${emitido.id}`} class="btn-primary text-xs">
+				<button type="button" class="btn-primary text-xs" onclick={() => emitido && imprimirTicket(emitido.id)}>
+					Reimprimir ticket
+				</button>
+				<a href={`/comprobantes?ver=${emitido.id}`} class="btn-secondary text-xs">
 					Ver detalle y descargas
 				</a>
 				<button
@@ -993,3 +1023,15 @@
 		</form>
 	{/if}
 </div>
+
+{#if ticketId}
+	{#key impresiones}
+		<iframe
+			src={`/imprimir/${ticketId}?formato=ticket80mm&auto=1`}
+			title="Impresión del ticket"
+			tabindex="-1"
+			aria-hidden="true"
+			class="pointer-events-none fixed right-0 bottom-0 h-px w-[80mm] border-0 opacity-0"
+		></iframe>
+	{/key}
+{/if}

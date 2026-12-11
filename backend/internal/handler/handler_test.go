@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -362,5 +363,104 @@ func TestThrottleVentana(t *testing.T) {
 	th.exito("ip")
 	if _, ok := th.m["ip"]; ok {
 		t.Error("el éxito debe borrar el registro")
+	}
+}
+
+func TestResilienciaInformaCaidaAPISUNAT(t *testing.T) {
+	s, m := nuevoServer(t)
+	ck := sesion(t, s)
+	var out struct {
+		CaidaDesde  *time.Time        `json:"apisunat_caida_desde"`
+		Recurrentes []json.RawMessage `json:"recurrentes"`
+	}
+	decode(t, do(t, s, http.MethodGet, "/api/resiliencia", "", ck), &out)
+	if out.CaidaDesde != nil || out.Recurrentes == nil {
+		t.Fatalf("sin caída: %+v", out)
+	}
+
+	s.Salud = &kafka.Salud{}
+	m.Caido = true
+	id := crearCPE(t, s, ck)
+	proc := &kafka.Processor{Store: s.Repo, Provider: m, Ladder: kafka.NewLadder([]time.Duration{time.Minute, time.Minute, time.Minute}), Salud: s.Salud}
+	if _, err := proc.Handle(context.Background(), kafka.Envelope{ComprobanteID: id, Op: "send"}); !errors.Is(err, kafka.ErrProveedorCaido) {
+		t.Fatalf("handle: %v", err)
+	}
+	decode(t, do(t, s, http.MethodGet, "/api/resiliencia", "", ck), &out)
+	if out.CaidaDesde == nil {
+		t.Fatal("apisunat_caida_desde = null con APISUNAT caída")
+	}
+}
+
+func TestBandejasHTTP(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	crearCPE(t, s, ck)
+	rec := do(t, s, http.MethodGet, "/api/cpe?estado=ERROR,FOO", "", ck)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"campo":"estado"`) {
+		t.Fatalf("estado inválido: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, s, http.MethodGet, "/api/cpe?estado=ENCOLADO,ENVIANDO", "", ck)
+	var lista struct{ Total int }
+	decode(t, rec, &lista)
+	if rec.Code != http.StatusOK || lista.Total != 1 {
+		t.Fatalf("listar: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, s, http.MethodGet, "/api/cpe/conteo", "", ck)
+	var conteo map[string]int
+	decode(t, rec, &conteo)
+	if rec.Code != http.StatusOK || conteo["ENCOLADO"] != 1 || len(conteo) != 1 {
+		t.Fatalf("conteo: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestReenviarDLQMasivo(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ctx := context.Background()
+	var ids []string
+	for range 3 {
+		id := crearCPE(t, s, ck)
+		if err := s.Repo.Transicionar(ctx, id, []domain.Estado{domain.EstadoEncolado}, domain.EstadoDLQ, repository.Cambios{}, repository.Intento{Op: "send", Resultado: "dlq"}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	var out struct{ Reencolados, Fallidos int }
+	rec := do(t, s, http.MethodPost, "/api/cpe/reenviar-dlq", "{}", ck)
+	decode(t, rec, &out)
+	if rec.Code != http.StatusAccepted || out.Reencolados != 3 || out.Fallidos != 0 {
+		t.Fatalf("reenviar: %d %s", rec.Code, rec.Body)
+	}
+	for _, id := range ids {
+		c, _, err := s.Repo.Obtener(ctx, id)
+		if err != nil || c.Estado != domain.EstadoEncolado {
+			t.Fatalf("%s: estado %s, %v", id, c.Estado, err)
+		}
+	}
+	rec = do(t, s, http.MethodPost, "/api/cpe/reenviar-dlq", "{}", ck)
+	decode(t, rec, &out)
+	if out.Reencolados != 0 {
+		t.Fatalf("2ª llamada: %s", rec.Body)
+	}
+}
+
+// El monitor muestra la espera real de cada nivel (RETRY_DELAYS), no la del nombre histórico del tópico.
+func TestColasDTO(t *testing.T) {
+	qs := []kafka.QueueStats{{Topic: "cpe.emit", Lag: 2}, {Topic: "cpe.retry.1m"}, {Topic: "cpe.retry.5m"}, {Topic: "cpe.retry.30m"}, {Topic: "cpe.dlq"}}
+	got := colasDTO(qs, []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute})
+	want := []struct {
+		nombre string
+		espera int64
+	}{{"Emisión", 0}, {"Reintento 1", 60}, {"Reintento 2", 120}, {"Reintento 3", 300}, {"DLQ", 0}}
+	if len(got) != len(want) {
+		t.Fatalf("colas = %d, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Nombre != w.nombre || got[i].EsperaSeg != w.espera || got[i].Topic != qs[i].Topic {
+			t.Errorf("cola %d = %+v, want %s espera %d", i, got[i], w.nombre, w.espera)
+		}
+	}
+	if got[0].Lag != 2 {
+		t.Errorf("lag de emit = %d, want 2", got[0].Lag)
 	}
 }

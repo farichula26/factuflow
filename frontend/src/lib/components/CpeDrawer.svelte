@@ -169,29 +169,51 @@
 						</div>
 					{/if}
 
-					<!-- Acciones y descargas -->
-					<div class="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-4">
-						{#if cpe.tiene_pdf}
+					<!-- Impresión: la oficial la genera APISUNAT; la local sale de FactuYa aunque APISUNAT no responda. -->
+					<div class="space-y-2.5 border-b border-[var(--border-subtle)] pb-4">
+						<div class="flex flex-wrap items-center gap-2">
+							<span class="w-28 text-xs font-medium text-[var(--ink-secondary)]">Oficial APISUNAT</span>
+							{#if cpe.tiene_pdf}
+								<a
+									href={`/api/cpe/${cpe.id}/pdf?formato=ticket80mm`}
+									target="_blank"
+									rel="noopener"
+									class="btn-secondary text-xs"
+								>
+									Ticket oficial
+								</a>
+								<a
+									href={`/api/cpe/${cpe.id}/pdf?formato=A4`}
+									target="_blank"
+									rel="noopener"
+									class="btn-secondary text-xs"
+								>
+									A4 oficial
+								</a>
+							{:else}
+								<span class="btn-secondary text-xs opacity-45" aria-disabled="true">
+									Disponibles cuando APISUNAT lo acepte
+								</span>
+							{/if}
+						</div>
+						<div class="flex flex-wrap items-center gap-2">
+							<span class="w-28 text-xs font-medium text-[var(--ink-secondary)]">Impresión local</span>
 							<a
-								href={`/api/cpe/${cpe.id}/pdf?formato=A4`}
+								href={`/imprimir/${cpe.id}?formato=ticket80mm`}
 								target="_blank"
 								rel="noopener"
 								class="btn-secondary text-xs"
 							>
-								PDF A4
+								Ticket local
 							</a>
-							<a
-								href={`/api/cpe/${cpe.id}/pdf?formato=ticket80mm`}
-								target="_blank"
-								rel="noopener"
-								class="btn-secondary text-xs"
-							>
-								Ticket 80mm
+							<a href={`/imprimir/${cpe.id}?formato=A4`} target="_blank" rel="noopener" class="btn-secondary text-xs">
+								A4 local
 							</a>
-						{:else}
-							<span class="btn-secondary opacity-45 text-xs" aria-disabled="true">PDF no disponible</span>
-						{/if}
+						</div>
+					</div>
 
+					<!-- Descargas y acciones -->
+					<div class="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-4">
 						{#if cpe.tiene_xml}
 							<a href={`/api/cpe/${cpe.id}/xml`} download class="btn-secondary text-xs">
 								Descargar XML

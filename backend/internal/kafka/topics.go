@@ -14,8 +14,8 @@ import (
 // Cola es un tópico y el grupo de consumidores que lo procesa.
 type Cola struct{ Group, Topic string }
 
-// Colas de producción: emit, los 3 niveles de reintento (en orden) y la DLQ. Los nombres de tópico son fijos
-// aunque RETRY_DELAYS cambie los delays.
+// Colas de producción: emit, los 3 niveles de reintento (en orden) y la DLQ. Los nombres de tópico son históricos
+// y fijos: los delays reales los da RETRY_DELAYS (por defecto 1m/2m/5m).
 var Colas = []Cola{
 	{"ff-emit", "cpe.emit"},
 	{"ff-retry-1m", "cpe.retry.1m"},

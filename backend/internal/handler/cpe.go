@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -40,11 +41,26 @@ func (s *Server) crearCPE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
+	c.Origen, c.IdempotencyKey = origenDe(r), r.Header.Get("Idempotency-Key")
+	if len(c.IdempotencyKey) > 100 {
+		writeErr(w, r, errCampo{"Idempotency-Key", "Idempotency-Key admite hasta 100 caracteres"})
+		return
+	}
 	em := s.emisor()
 	out, err := s.Repo.CrearComprobante(r.Context(), c, t, em.RUC,
 		func(c domain.Comprobante) ([]byte, error) { return apisunat.BuildDocumentBody(c, t, em) }, topicEmit, kafka.PayloadEnvio)
 	if errors.Is(err, domain.ErrNoEncontrado) {
 		writeErr(w, r, errCampo{"serie", fmt.Sprintf("la serie %s-%s no está registrada", c.Tipo, c.Serie)})
+		return
+	}
+	if errors.Is(err, repository.ErrIdempotente) { // reintento del POS: mismo CPE, sin reservar otro número
+		prev, pt, err := s.Repo.Obtener(r.Context(), out.ID)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": prev.ID, "file_name": domain.FileName(em.RUC, prev.Tipo, prev.Serie, prev.Correlativo),
+			"estado": prev.Estado, "totales": totalesDTO(pt), "impresion": s.impresion(prev, pt)})
 		return
 	}
 	if err != nil {
@@ -53,7 +69,8 @@ func (s *Server) crearCPE(w http.ResponseWriter, r *http.Request) {
 	}
 	fn := domain.FileName(em.RUC, out.Tipo, out.Serie, out.Correlativo)
 	s.Hub.Publish(kafka.Evento{ComprobanteID: out.ID, FileName: fn, Estado: out.Estado, Detalle: "crear", At: time.Now()})
-	writeJSON(w, http.StatusAccepted, map[string]any{"id": out.ID, "file_name": fn, "estado": out.Estado, "totales": totalesDTO(t)})
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": out.ID, "file_name": fn, "estado": out.Estado, "totales": totalesDTO(t),
+		"impresion": s.impresion(out, t)})
 }
 
 func (s *Server) editarCPE(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +128,29 @@ func (s *Server) reenviarCPE(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "estado": domain.EstadoEncolado})
 }
 
+// reenviarDLQ: POST /api/cpe/reenviar-dlq reencola los CPE en DLQ, el más antiguo primero, conservando su número.
+// shortcut: 500 por llamada, paginar si una caída deja más en DLQ
+func (s *Server) reenviarDLQ(w http.ResponseWriter, r *http.Request) {
+	ids, err := s.Repo.IDsEnEstado(r.Context(), domain.EstadoDLQ, 500)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	var reencolados, fallidos int
+	for _, id := range ids {
+		if err := s.Repo.Reencolar(r.Context(), id, []domain.Estado{domain.EstadoDLQ}, topicEmit, kafka.PayloadEnvio(id, "")); err != nil {
+			if !errors.Is(err, domain.ErrEstadoInvalido) { // cambió de estado entre la lista y el lock: no es un fallo de BD
+				slog.Error("reencolar desde DLQ", "comprobante_id", id, "err", err)
+			}
+			fallidos++
+			continue
+		}
+		reencolados++
+		s.Hub.Publish(kafka.Evento{ComprobanteID: id, Estado: domain.EstadoEncolado, Detalle: "reenvio", At: time.Now()})
+	}
+	writeJSON(w, http.StatusAccepted, map[string]int{"reencolados": reencolados, "fallidos": fallidos})
+}
+
 func (s *Server) obtenerCPE(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	c, t, err := s.Repo.Obtener(r.Context(), id)
@@ -129,6 +169,14 @@ func (s *Server) obtenerCPE(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := repository.Filtro{Tipo: q.Get("tipo"), Serie: q.Get("serie"), Estado: q.Get("estado"), Cliente: q.Get("cliente")}
+	if f.Estado != "" {
+		for _, e := range strings.Split(f.Estado, ",") {
+			if !estadosValidos[domain.Estado(e)] {
+				writeErr(w, r, errCampo{"estado", fmt.Sprintf("estado %q desconocido", e)})
+				return
+			}
+		}
+	}
 	for _, p := range []struct {
 		campo string
 		dst   **time.Time
@@ -166,8 +214,22 @@ func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 		items[i] = s.resumen(c.Comprobante)
 		total := Monto(c.Total)
 		items[i].Total = &total
+		items[i].Reprocesos = c.Reprocesos
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+}
+
+var estadosValidos = map[domain.Estado]bool{domain.EstadoEncolado: true, domain.EstadoEnviando: true, domain.EstadoPendiente: true,
+	domain.EstadoAceptado: true, domain.EstadoRechazado: true, domain.EstadoExcepcion: true, domain.EstadoError: true, domain.EstadoDLQ: true}
+
+// conteoCPE: GET /api/cpe/conteo → {"ENCOLADO": n, …} para las bandejas.
+func (s *Server) conteoCPE(w http.ResponseWriter, r *http.Request) {
+	c, err := s.Repo.ConteoPorEstado(r.Context())
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
 }
 
 var formatosPDF = map[string]bool{"A4": true, "A5": true, "ticket58mm": true, "ticket80mm": true}

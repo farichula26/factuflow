@@ -22,6 +22,7 @@ type Mock struct {
 	Docs           map[string]provider.Documento
 	LastNumbers    map[string]int // "tipo-serie" -> último número
 	Sends          []string       // fileName de cada Send
+	Caido          bool           // FindBySerieNumero y Get fallan con TransientError 503 (APISUNAT caída)
 
 	getCalls int
 }
@@ -58,6 +59,9 @@ func (m *Mock) Send(_ context.Context, fileName string, _ []byte, _ string) (str
 func (m *Mock) Get(_ context.Context, id string) (provider.Documento, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.Caido {
+		return provider.Documento{}, caido()
+	}
 	d, ok := m.Docs[id]
 	if !ok {
 		return provider.Documento{}, &provider.RejectedError{HTTPStatus: 400, Detail: "documento no encontrado"}
@@ -76,6 +80,9 @@ func (m *Mock) Get(_ context.Context, id string) (provider.Documento, error) {
 func (m *Mock) FindBySerieNumero(_ context.Context, tipo, serie string, numero int) (*provider.Documento, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.Caido {
+		return nil, caido()
+	}
 	for _, d := range m.Docs {
 		p := strings.Split(d.FileName, "-") // RUC-TT-SSSS-NNNNNNNN
 		if len(p) != 4 || p[1] != tipo || p[2] != serie || d.Status == provider.Excepcion {
@@ -97,6 +104,10 @@ func (m *Mock) LastNumber(_ context.Context, tipo, serie string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.LastNumbers[tipo+"-"+serie], nil
+}
+
+func caido() error {
+	return &provider.TransientError{HTTPStatus: 503, Err: fmt.Errorf("mock: APISUNAT caída")}
 }
 
 var _ provider.InvoicingProvider = (*Mock)(nil)
