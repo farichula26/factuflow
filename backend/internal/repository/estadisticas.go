@@ -47,20 +47,21 @@ type Estadisticas struct {
 	Caidas                       []Caida
 }
 
-// Estadisticas resume los CPE con fecha_emision en [desde, hasta] y los intentos/caídas de esos días.
+// Estadisticas resume los CPE con fecha_emision en [desde, hasta] (errores y fallos técnicos incluidos, aunque el
+// intento caiga después) y, por hora real, la latencia de APISUNAT y sus caídas en esos días.
 // trunc: "day" | "week" | "month".
 // shortcut: consultas en vivo, 1–3 s para un año; pasar a vistas materializadas si crece
 func (r *Repo) Estadisticas(ctx context.Context, desde, hasta time.Time, trunc string) (Estadisticas, error) {
-	fin := hasta.AddDate(0, 0, 1) // los intentos y caídas se filtran por instante: [desde, hasta+1día)
+	fin := hasta.AddDate(0, 0, 1) // latencia y caídas se filtran por instante: [desde, hasta+1día)
 	e := Estadisticas{}
 	var err error
 	if e.Serie, err = r.serie(ctx, desde, hasta, trunc); err != nil {
 		return e, err
 	}
-	if e.Errores, err = r.errores(ctx, desde, fin); err != nil {
+	if e.Errores, err = r.errores(ctx, desde, hasta); err != nil {
 		return e, err
 	}
-	if e.PorResultado, e.PorHTTP, err = r.tecnicos(ctx, desde, fin); err != nil {
+	if e.PorResultado, e.PorHTTP, err = r.tecnicos(ctx, desde, hasta); err != nil {
 		return e, err
 	}
 	if e.Tiempos, err = r.tiempos(ctx, desde, hasta, fin); err != nil {
@@ -102,14 +103,15 @@ func (r *Repo) serie(ctx context.Context, desde, hasta time.Time, trunc string) 
 	return out, rows.Err()
 }
 
-func (r *Repo) errores(ctx context.Context, desde, fin time.Time) ([]ErrorFrecuente, error) {
+func (r *Repo) errores(ctx context.Context, desde, hasta time.Time) ([]ErrorFrecuente, error) {
 	rows, err := r.Pool.Query(ctx, `WITH x AS (
 			SELECT unnest(codigos) AS codigo,
 				CASE resultado WHEN 'rechazado' THEN 'rechazo' WHEN 'excepcion' THEN 'excepcion' ELSE 'observacion' END AS tipo,
-				comprobante_id, created_at, sunat
-			FROM intentos WHERE codigos IS NOT NULL AND created_at >= $1 AND created_at < $2)
+				i.comprobante_id, i.created_at, i.sunat
+			FROM intentos i JOIN comprobantes c ON c.id = i.comprobante_id
+			WHERE i.codigos IS NOT NULL AND c.fecha_emision BETWEEN $1 AND $2)
 		SELECT codigo, tipo, count(*), count(DISTINCT comprobante_id), max(created_at), (array_agg(sunat ORDER BY created_at DESC))[1]
-		FROM x GROUP BY 1, 2 ORDER BY 3 DESC, 1 LIMIT 15`, desde, fin)
+		FROM x GROUP BY 1, 2 ORDER BY 3 DESC, 1 LIMIT 15`, desde, hasta)
 	if err != nil {
 		return nil, fmt.Errorf("errores frecuentes: %w", err)
 	}
@@ -143,13 +145,14 @@ func mensajeDe(codigo string, sunat []byte) string {
 	return ""
 }
 
-func (r *Repo) tecnicos(ctx context.Context, desde, fin time.Time) (map[string]int, map[string]int, error) {
+func (r *Repo) tecnicos(ctx context.Context, desde, hasta time.Time) (map[string]int, map[string]int, error) {
 	var tr, am, dlq, h4, h5, red int
 	err := r.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE resultado='transitorio'), count(*) FILTER (WHERE resultado='ambiguo'),
 		count(*) FILTER (WHERE resultado='dlq'), count(*) FILTER (WHERE http_status BETWEEN 400 AND 499),
 		count(*) FILTER (WHERE http_status >= 500), count(*) FILTER (WHERE http_status IS NULL AND resultado IN ('transitorio','ambiguo'))
-		FROM intentos WHERE created_at >= $1 AND created_at < $2 AND resultado IN ('transitorio','ambiguo','rechazado','dlq')`,
-		desde, fin).Scan(&tr, &am, &dlq, &h4, &h5, &red)
+		FROM intentos i JOIN comprobantes c ON c.id = i.comprobante_id
+		WHERE c.fecha_emision BETWEEN $1 AND $2 AND i.resultado IN ('transitorio','ambiguo','rechazado','dlq')`,
+		desde, hasta).Scan(&tr, &am, &dlq, &h4, &h5, &red)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fallos técnicos: %w", err)
 	}

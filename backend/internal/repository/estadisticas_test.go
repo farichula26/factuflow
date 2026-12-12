@@ -176,3 +176,31 @@ func TestEstadisticasRellenaPeriodosVacios(t *testing.T) {
 		t.Fatalf("serie = %+v", e.Serie)
 	}
 }
+
+// Errores y fallos técnicos cuentan los CPE emitidos en el rango, aunque el intento caiga fuera:
+// así la cifra coincide con la lista de /comprobantes?codigo=…&desde&hasta (filtra por emisión).
+func TestEstadisticasErroresPorFechaEmision(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	hoy := hoyLima()
+	rech := func(cod string) Intento {
+		return Intento{Op: "send", Resultado: "rechazado", Codigos: []string{cod}, SUNAT: []byte(`{"faults":["` + cod + `: x"]}`)}
+	}
+	sembrar(t, r, hoy.AddDate(0, 0, -1), "ui", domain.EstadoError, rech("2017")) // emitido ayer, rechazado hoy: fuera
+	dentro := sembrar(t, r, hoy, "ui", domain.EstadoError, rech("3105"))          // emitido hoy, rechazado mañana: dentro
+	if _, err := r.Pool.Exec(ctx, `UPDATE intentos SET created_at = created_at + interval '1 day' WHERE comprobante_id=$1`, dentro); err != nil {
+		t.Fatal(err)
+	}
+	sembrar(t, r, hoy.AddDate(0, 0, -1), "ui", domain.EstadoEnviando, Intento{Op: "send", Resultado: "transitorio", HTTPStatus: 503})
+
+	e, err := r.Estadisticas(ctx, hoy, hoy, "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Errores) != 1 || e.Errores[0].Codigo != "3105" || e.Errores[0].Comprobantes != 1 {
+		t.Errorf("errores = %+v, want 1 (solo el emitido hoy)", e.Errores)
+	}
+	if e.PorResultado["transitorio"] != 0 || e.PorHTTP["5xx"] != 0 {
+		t.Errorf("técnicos = %v %v, want 0 (el CPE es de ayer)", e.PorResultado, e.PorHTTP)
+	}
+}

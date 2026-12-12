@@ -364,8 +364,9 @@
 			<!-- Errores frecuentes -->
 			<section class="surface-card min-w-0 p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-errores">
 				<h2 id="g-errores" class="text-sm font-semibold text-[var(--ink-primary)]">Errores y observaciones de SUNAT</h2>
+				<p class="mt-0.5 text-xs text-[var(--ink-muted)]">De los comprobantes emitidos en el rango, aunque SUNAT respondiera después.</p>
 				{#if data.errores.length === 0}
-					<p class="mt-3 text-sm text-[var(--ink-muted)]">SUNAT no devolvió códigos de error ni observaciones en este rango.</p>
+					<p class="mt-3 text-sm text-[var(--ink-muted)]">SUNAT no devolvió códigos de error ni observaciones para los comprobantes de este rango.</p>
 				{:else}
 					<div class="mt-3 overflow-x-auto">
 						<table class="tabla">
