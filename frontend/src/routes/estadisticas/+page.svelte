@@ -50,7 +50,10 @@
 			const r = await api.estadisticas(desde, hasta, agrupar || undefined);
 			if (vigente()) data = r;
 		} catch (e) {
-			if (vigente()) error = e instanceof ApiError ? e.message : 'No se pudieron cargar las estadísticas.';
+			if (!vigente()) return;
+			error = e instanceof ApiError ? e.message : 'No se pudieron cargar las estadísticas.';
+			// Un rango inválido no tiene datos; ante un fallo de red se conservan los anteriores, atenuados.
+			if (e instanceof ApiError && e.status === 422) data = null;
 		} finally {
 			if (vigente()) loading = false;
 		}
@@ -72,6 +75,10 @@
 	$effect(() => sseStore.subscribe((ev) => ev.comprobante_id && recargar()));
 
 	function aplicar(d = desde, h = hasta, a = agrupar) {
+		if (d && h && d > h) {
+			error = 'La fecha «Desde» es posterior a «Hasta»: corrígela para ver el rango.';
+			return;
+		}
 		const q = new URLSearchParams({ desde: d, hasta: h });
 		if (a) q.set('agrupar', a);
 		const qs = `?${q}`;
@@ -174,7 +181,7 @@
 			axes: [ejeX(labels), ejeY((v) => nf.format(v))]
 		};
 		const d: uPlot.AlignedData = [labels.map((_, i) => i), ...orden.map((k) => acum[k])];
-		return { opts, data: d };
+		return { opts, data: d, clave: `${data.agrupar}|${labels.join()}` };
 	});
 
 	const grafTasa = $derived.by(() => {
@@ -201,7 +208,7 @@
 			],
 			axes: [ejeX(labels), ejeY((v) => `${v} %`)]
 		};
-		return { opts, data: [labels.map((_, i) => i), valores] as uPlot.AlignedData };
+		return { opts, data: [labels.map((_, i) => i), valores] as uPlot.AlignedData, clave: `${data.agrupar}|${labels.join()}` };
 	});
 
 	function teclasPestanas(e: KeyboardEvent) {
@@ -279,234 +286,238 @@
 			<a href="/emitir" class="btn-primary mt-4 inline-flex text-xs">Emitir comprobante</a>
 		</div>
 	{:else if data}
-		<!-- Indicadores del rango -->
-		<dl class="indicadores surface-card" class:opacity-60={loading}>
-			<div>
-				<dt>Emitidos</dt>
-				<dd class="font-mono-num">{nf.format(data.totales.emitidos)}</dd>
-				<p>S/ {soles(data.totales.importe_pen)} aceptados</p>
-			</div>
-			<div>
-				<dt>Aceptación</dt>
-				<dd class="font-mono-num">{pct(data.totales.tasa_aceptacion)}</dd>
-				<p>{nf.format(data.totales.aceptados)} aceptados de {nf.format(data.totales.emitidos - data.totales.en_proceso)} terminados</p>
-			</div>
-			<div>
-				<dt>Con fallo</dt>
-				<dd class="font-mono-num" class:text-[#991b1b]={conFallo > 0}>{nf.format(conFallo)}</dd>
-				<p>
-					<a class="enlace" href={`/comprobantes?estado=RECHAZADO,ERROR,EXCEPCION,DLQ&desde=${data.desde}&hasta=${data.hasta}`}>
-						Ver comprobantes
-					</a>
-				</p>
-			</div>
-			<div>
-				<dt>Tiempo a la aceptación</dt>
-				<dd class="font-mono-num">{segs(data.tiempos.aceptacion_p50_s)}</dd>
-				<p>mediana; 9 de cada 10 en {segs(data.tiempos.aceptacion_p90_s)}</p>
-			</div>
-			<div>
-				<dt>Disponibilidad de APISUNAT</dt>
-				<dd class="font-mono-num">{pct(data.disponibilidad)}</dd>
-				<p>{data.caidas.length === 0 ? 'Sin caídas' : `${data.caidas.length} caída${data.caidas.length === 1 ? '' : 's'}, ${formatoDuracion(data.tiempo_caido_s * 1000)}`}</p>
-			</div>
-		</dl>
-
-		<!-- Volumen por estado y tasa de aceptación -->
-		<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-estados">
-			<div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-				<h2 id="g-estados" class="text-sm font-semibold text-[var(--ink-primary)]">Comprobantes por estado</h2>
-				<p class="text-xs text-[var(--ink-muted)]">
-					Por {data.agrupar === 'dia' ? 'día' : data.agrupar} de emisión. Pasa el cursor para ver cada periodo.
-				</p>
-			</div>
-			{#if grafEstados}
-				<Grafica
-					opts={grafEstados.opts}
-					data={grafEstados.data}
-					height={240}
-					label="Barras apiladas de comprobantes por estado y periodo"
-				/>
-			{/if}
-			{#if grafTasa}
-				<h3 class="mb-1 mt-5 text-xs font-semibold text-[var(--ink-secondary)]">Tasa de aceptación por periodo</h3>
-				<Grafica opts={grafTasa.opts} data={grafTasa.data} height={130} label="Línea de la tasa de aceptación por periodo" />
-			{/if}
-			<details class="mt-3 text-xs">
-				<summary class="cursor-pointer text-[var(--accent)]">Ver los datos en tabla</summary>
-				<div class="mt-2 overflow-x-auto">
-					<table class="tabla">
-						<thead>
-							<tr>
-								<th>Periodo</th><th class="num">Emitidos</th><th class="num">Aceptados</th><th class="num">Rechazados</th>
-								<th class="num">Cuarentena</th><th class="num">En curso</th><th class="num">Importe aceptado (S/)</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each data.serie as p (p.periodo)}
-								<tr>
-									<td>{etiqueta(p.periodo, data.agrupar)}</td>
-									<td class="num">{nf.format(p.emitidos)}</td>
-									<td class="num">{nf.format(p.aceptados)}</td>
-									<td class="num">{nf.format(p.rechazados)}</td>
-									<td class="num">{nf.format(p.error + p.excepcion + p.dlq)}</td>
-									<td class="num">{nf.format(p.en_proceso)}</td>
-									<td class="num">{soles(p.importe_pen)}</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
+		<!-- Atenuado mientras recarga o si el último intento falló: lo que se ve es del rango anterior. -->
+		<div class="space-y-6 transition-opacity" class:opacity-60={loading || !!error}>
+			<!-- Indicadores del rango -->
+			<dl class="indicadores surface-card">
+				<div>
+					<dt>Emitidos</dt>
+					<dd class="font-mono-num">{nf.format(data.totales.emitidos)}</dd>
+					<p>S/ {soles(data.totales.importe_pen)} aceptados</p>
 				</div>
-			</details>
-		</section>
+				<div>
+					<dt>Aceptación</dt>
+					<dd class="font-mono-num">{pct(data.totales.tasa_aceptacion)}</dd>
+					<p>{nf.format(data.totales.aceptados)} aceptados de {nf.format(data.totales.emitidos - data.totales.en_proceso)} terminados</p>
+				</div>
+				<div>
+					<dt>Con fallo</dt>
+					<dd class="font-mono-num" class:text-[#991b1b]={conFallo > 0}>{nf.format(conFallo)}</dd>
+					<p>
+						<a class="enlace" href={`/comprobantes?estado=RECHAZADO,ERROR,EXCEPCION,DLQ&desde=${data.desde}&hasta=${data.hasta}`}>
+							Ver comprobantes
+						</a>
+					</p>
+				</div>
+				<div>
+					<dt>Tiempo a la aceptación</dt>
+					<dd class="font-mono-num">{segs(data.tiempos.aceptacion_p50_s)}</dd>
+					<p>mediana; 9 de cada 10 en {segs(data.tiempos.aceptacion_p90_s)}</p>
+				</div>
+				<div>
+					<dt>Disponibilidad de APISUNAT</dt>
+					<dd class="font-mono-num">{pct(data.disponibilidad)}</dd>
+					<p>{data.caidas.length === 0 ? 'Sin caídas' : `${data.caidas.length} caída${data.caidas.length === 1 ? '' : 's'}, ${formatoDuracion(data.tiempo_caido_s * 1000)}`}</p>
+				</div>
+			</dl>
 
-		<div class="grid gap-4 lg:grid-cols-3">
-			<!-- Errores frecuentes -->
-			<section class="surface-card min-w-0 p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-errores">
-				<h2 id="g-errores" class="text-sm font-semibold text-[var(--ink-primary)]">Errores y observaciones de SUNAT</h2>
-				<p class="mt-0.5 text-xs text-[var(--ink-muted)]">De los comprobantes emitidos en el rango, aunque SUNAT respondiera después.</p>
-				{#if data.errores.length === 0}
-					<p class="mt-3 text-sm text-[var(--ink-muted)]">SUNAT no devolvió códigos de error ni observaciones para los comprobantes de este rango.</p>
-				{:else}
-					<div class="mt-3 overflow-x-auto">
+			<!-- Volumen por estado y tasa de aceptación -->
+			<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-estados">
+				<div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+					<h2 id="g-estados" class="text-sm font-semibold text-[var(--ink-primary)]">Comprobantes por estado</h2>
+					<p class="text-xs text-[var(--ink-muted)]">
+						Por {data.agrupar === 'dia' ? 'día' : data.agrupar} de emisión. Pasa el cursor para ver cada periodo.
+					</p>
+				</div>
+				{#if grafEstados}
+					<Grafica
+						opts={grafEstados.opts}
+						data={grafEstados.data}
+						clave={grafEstados.clave}
+						height={240}
+						label="Barras apiladas de comprobantes por estado y periodo"
+					/>
+				{/if}
+				{#if grafTasa}
+					<h3 class="mb-1 mt-5 text-xs font-semibold text-[var(--ink-secondary)]">Tasa de aceptación por periodo</h3>
+					<Grafica opts={grafTasa.opts} data={grafTasa.data} clave={grafTasa.clave} height={130} label="Línea de la tasa de aceptación por periodo" />
+				{/if}
+				<details class="mt-3 text-xs">
+					<summary class="cursor-pointer text-[var(--accent)]">Ver los datos en tabla</summary>
+					<div class="mt-2 overflow-x-auto">
 						<table class="tabla">
 							<thead>
-								<tr><th>Código</th><th>Tipo</th><th>Último mensaje</th><th class="num">Veces</th><th class="num">CPE</th></tr>
+								<tr>
+									<th>Periodo</th><th class="num">Emitidos</th><th class="num">Aceptados</th><th class="num">Rechazados</th>
+									<th class="num">Cuarentena</th><th class="num">En curso</th><th class="num">Importe aceptado (S/)</th>
+								</tr>
 							</thead>
 							<tbody>
-								{#each data.errores as e (e.codigo + e.tipo)}
+								{#each data.serie as p (p.periodo)}
 									<tr>
-										<td>
-											<a
-												class="enlace font-mono-num font-semibold"
-												href={`/comprobantes?codigo=${e.codigo}&desde=${data.desde}&hasta=${data.hasta}`}
-												title="Ver los comprobantes con el código {e.codigo}"
-											>
-												{e.codigo}
-											</a>
-										</td>
-										<td><span class={badgeTipo[e.tipo]}>{nombreTipo[e.tipo]}</span></td>
-										<td class="max-w-[22rem] truncate text-[var(--ink-secondary)]" title={e.ultimo_mensaje}>
-											{e.ultimo_mensaje || '—'}
-										</td>
-										<td class="num">
-											<div class="flex items-center justify-end gap-2">
-												<span class="barra" aria-hidden="true"><span style:width="{(e.cantidad / maxError) * 100}%"></span></span>
-												{nf.format(e.cantidad)}
-											</div>
-										</td>
-										<td class="num">{nf.format(e.comprobantes)}</td>
+										<td>{etiqueta(p.periodo, data.agrupar)}</td>
+										<td class="num">{nf.format(p.emitidos)}</td>
+										<td class="num">{nf.format(p.aceptados)}</td>
+										<td class="num">{nf.format(p.rechazados)}</td>
+										<td class="num">{nf.format(p.error + p.excepcion + p.dlq)}</td>
+										<td class="num">{nf.format(p.en_proceso)}</td>
+										<td class="num">{soles(p.importe_pen)}</td>
 									</tr>
 								{/each}
 							</tbody>
 						</table>
 					</div>
-				{/if}
-				<p class="mt-3 text-xs text-[var(--ink-muted)]">
-					Fallos de comunicación con APISUNAT: {nf.format(data.tecnicos.por_resultado.transitorio)} temporales,
-					{nf.format(data.tecnicos.por_resultado.ambiguo)} ambiguos y {nf.format(data.tecnicos.por_resultado.dlq)} enviados a
-					cuarentena (HTTP 4xx: {nf.format(data.tecnicos.por_http['4xx'])}, 5xx: {nf.format(data.tecnicos.por_http['5xx'])}, sin
-					respuesta: {nf.format(data.tecnicos.por_http.red)}).
-				</p>
+				</details>
 			</section>
 
-			<!-- Tiempos y reintentos -->
-			<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-tiempos">
-				<h2 id="g-tiempos" class="text-sm font-semibold text-[var(--ink-primary)]">Tiempos y reintentos</h2>
-				<dl class="pares mt-3">
-					<dt>Aceptación, mediana</dt>
-					<dd>{segs(data.tiempos.aceptacion_p50_s)}</dd>
-					<dt>Aceptación, 9 de cada 10</dt>
-					<dd>{segs(data.tiempos.aceptacion_p90_s)}</dd>
-					<dt>Aceptación, la más lenta</dt>
-					<dd>{segs(data.tiempos.aceptacion_max_s)}</dd>
-					<dt>Con reintentos automáticos</dt>
-					<dd>{pct(tasa(data.tiempos.con_reintentos, data.totales.emitidos))} <span>({nf.format(data.tiempos.con_reintentos)})</span></dd>
-					<dt>Corregidos o reenviados a mano</dt>
-					<dd>{pct(tasa(data.tiempos.con_reprocesos, data.totales.emitidos))} <span>({nf.format(data.tiempos.con_reprocesos)})</span></dd>
-					<dt>Respuesta de APISUNAT, mediana</dt>
-					<dd>{msTxt(data.tiempos.latencia_p50_ms)}</dd>
-					<dt>Respuesta de APISUNAT, 9 de cada 10</dt>
-					<dd>{msTxt(data.tiempos.latencia_p90_ms)}</dd>
-				</dl>
-			</section>
-		</div>
-
-		<div class="grid gap-4 lg:grid-cols-3">
-			<!-- Comparación por origen / tipo / serie -->
-			<section class="surface-card min-w-0 p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-comparar">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<h2 id="g-comparar" class="text-sm font-semibold text-[var(--ink-primary)]">¿Quién genera más fallos?</h2>
-					<div class="segmentado" role="tablist" aria-label="Comparar por" tabindex="-1" onkeydown={teclasPestanas}>
-						{#each [['origen', 'Origen'], ['tipo', 'Tipo'], ['serie', 'Serie']] as [id, txt] (id)}
-							<button
-								type="button"
-								role="tab"
-								id={`tab-${id}`}
-								aria-selected={vista === id}
-								aria-controls="panel-comparar"
-								tabindex={vista === id ? 0 : -1}
-								onclick={() => (vista = id as typeof vista)}
-							>
-								{txt}
-							</button>
-						{/each}
-					</div>
-				</div>
-				<div id="panel-comparar" role="tabpanel" aria-labelledby={`tab-${vista}`} class="mt-3 overflow-x-auto">
-					<table class="tabla">
-						<thead>
-							<tr>
-								<th>{vista === 'origen' ? 'Origen' : vista === 'tipo' ? 'Tipo' : 'Serie'}</th>
-								<th class="num">Emitidos</th><th class="num">Aceptados</th><th class="num">Con fallo</th><th>Aceptación</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each dimension as d (d.clave)}
-								{@const t = tasa(d.aceptados, d.emitidos)}
-								<tr>
-									<td class={vista === 'tipo' ? '' : 'font-mono-num'}>{claveDim(d.clave)}</td>
-									<td class="num">{nf.format(d.emitidos)}</td>
-									<td class="num">{nf.format(d.aceptados)}</td>
-									<td class="num" class:text-[#991b1b]={d.fallidos > 0}>{nf.format(d.fallidos)}</td>
-									<td>
-										<div class="flex items-center gap-2">
-											<span class="barra barra-ok" aria-hidden="true"><span style:width="{(t ?? 0) * 100}%"></span></span>
-											<span class="font-mono-num whitespace-nowrap text-xs">{pct(t)}</span>
-										</div>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			</section>
-
-			<!-- Caídas de APISUNAT -->
-			<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-caidas">
-				<h2 id="g-caidas" class="text-sm font-semibold text-[var(--ink-primary)]">Caídas de APISUNAT</h2>
-				{#if data.caidas.length === 0}
-					<p class="mt-3 text-sm text-[var(--ink-muted)]">APISUNAT respondió durante todo el rango.</p>
-				{:else}
-					<p class="mt-1 text-xs text-[var(--ink-muted)]">
-						{formatoDuracion(data.tiempo_caido_s * 1000)} sin servicio en total. Durante una caída la cola se pausa sin perder comprobantes.
+			<div class="grid gap-4 lg:grid-cols-3">
+				<!-- Errores frecuentes -->
+				<section class="surface-card min-w-0 p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-errores">
+					<h2 id="g-errores" class="text-sm font-semibold text-[var(--ink-primary)]">Errores y observaciones de SUNAT</h2>
+					<p class="mt-0.5 text-xs text-[var(--ink-muted)]">De los comprobantes emitidos en el rango, aunque SUNAT respondiera después.</p>
+					{#if data.errores.length === 0}
+						<p class="mt-3 text-sm text-[var(--ink-muted)]">SUNAT no devolvió códigos de error ni observaciones para los comprobantes de este rango.</p>
+					{:else}
+						<div class="mt-3 overflow-x-auto">
+							<table class="tabla">
+								<thead>
+									<tr><th>Código</th><th>Tipo</th><th>Último mensaje</th><th class="num">Veces</th><th class="num">CPE</th></tr>
+								</thead>
+								<tbody>
+									{#each data.errores as e (e.codigo + e.tipo)}
+										<tr>
+											<td>
+												<a
+													class="enlace font-mono-num font-semibold"
+													href={`/comprobantes?codigo=${e.codigo}&desde=${data.desde}&hasta=${data.hasta}`}
+													title="Ver los comprobantes con el código {e.codigo}"
+												>
+													{e.codigo}
+												</a>
+											</td>
+											<td><span class={badgeTipo[e.tipo]}>{nombreTipo[e.tipo]}</span></td>
+											<td class="max-w-[22rem] truncate text-[var(--ink-secondary)]" title={e.ultimo_mensaje}>
+												{e.ultimo_mensaje || '—'}
+											</td>
+											<td class="num">
+												<div class="flex items-center justify-end gap-2">
+													<span class="barra" aria-hidden="true"><span style:width="{(e.cantidad / maxError) * 100}%"></span></span>
+													{nf.format(e.cantidad)}
+												</div>
+											</td>
+											<td class="num">{nf.format(e.comprobantes)}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{/if}
+					<p class="mt-3 text-xs text-[var(--ink-muted)]">
+						Fallos de comunicación con APISUNAT: {nf.format(data.tecnicos.por_resultado.transitorio)} temporales,
+						{nf.format(data.tecnicos.por_resultado.ambiguo)} ambiguos y {nf.format(data.tecnicos.por_resultado.dlq)} enviados a
+						cuarentena (HTTP 4xx: {nf.format(data.tecnicos.por_http['4xx'])}, 5xx: {nf.format(data.tecnicos.por_http['5xx'])}, sin
+						respuesta: {nf.format(data.tecnicos.por_http.red)}).
 					</p>
-					<ol class="mt-3 space-y-2">
-						{#each data.caidas.toReversed().slice(0, 12) as c (c.inicio)}
-							<li class="flex items-baseline justify-between gap-3 text-xs">
-								<time class="font-mono-num text-[var(--ink-secondary)]" datetime={c.inicio}>
-									{new Date(c.inicio).toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
-								</time>
-								{#if c.fin}
-									<span class="font-mono-num font-semibold text-[var(--ink-primary)]">{formatoDuracion(c.duracion_s * 1000)}</span>
-								{:else}
-									<span class="badge badge-err">En curso · {formatoDuracion(c.duracion_s * 1000)}</span>
-								{/if}
-							</li>
-						{/each}
-					</ol>
-				{/if}
-			</section>
+				</section>
+
+				<!-- Tiempos y reintentos -->
+				<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-tiempos">
+					<h2 id="g-tiempos" class="text-sm font-semibold text-[var(--ink-primary)]">Tiempos y reintentos</h2>
+					<dl class="pares mt-3">
+						<dt>Aceptación, mediana</dt>
+						<dd>{segs(data.tiempos.aceptacion_p50_s)}</dd>
+						<dt>Aceptación, 9 de cada 10</dt>
+						<dd>{segs(data.tiempos.aceptacion_p90_s)}</dd>
+						<dt>Aceptación, la más lenta</dt>
+						<dd>{segs(data.tiempos.aceptacion_max_s)}</dd>
+						<dt>Con reintentos automáticos</dt>
+						<dd>{pct(tasa(data.tiempos.con_reintentos, data.totales.emitidos))} <span>({nf.format(data.tiempos.con_reintentos)})</span></dd>
+						<dt>Corregidos o reenviados a mano</dt>
+						<dd>{pct(tasa(data.tiempos.con_reprocesos, data.totales.emitidos))} <span>({nf.format(data.tiempos.con_reprocesos)})</span></dd>
+						<dt>Respuesta de APISUNAT, mediana</dt>
+						<dd>{msTxt(data.tiempos.latencia_p50_ms)}</dd>
+						<dt>Respuesta de APISUNAT, 9 de cada 10</dt>
+						<dd>{msTxt(data.tiempos.latencia_p90_ms)}</dd>
+					</dl>
+				</section>
+			</div>
+
+			<div class="grid gap-4 lg:grid-cols-3">
+				<!-- Comparación por origen / tipo / serie -->
+				<section class="surface-card min-w-0 p-4 sm:p-5 lg:col-span-2" aria-labelledby="g-comparar">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h2 id="g-comparar" class="text-sm font-semibold text-[var(--ink-primary)]">¿Quién genera más fallos?</h2>
+						<div class="segmentado" role="tablist" aria-label="Comparar por" tabindex="-1" onkeydown={teclasPestanas}>
+							{#each [['origen', 'Origen'], ['tipo', 'Tipo'], ['serie', 'Serie']] as [id, txt] (id)}
+								<button
+									type="button"
+									role="tab"
+									id={`tab-${id}`}
+									aria-selected={vista === id}
+									aria-controls="panel-comparar"
+									tabindex={vista === id ? 0 : -1}
+									onclick={() => (vista = id as typeof vista)}
+								>
+									{txt}
+								</button>
+							{/each}
+						</div>
+					</div>
+					<div id="panel-comparar" role="tabpanel" aria-labelledby={`tab-${vista}`} class="mt-3 overflow-x-auto">
+						<table class="tabla">
+							<thead>
+								<tr>
+									<th>{vista === 'origen' ? 'Origen' : vista === 'tipo' ? 'Tipo' : 'Serie'}</th>
+									<th class="num">Emitidos</th><th class="num">Aceptados</th><th class="num">Con fallo</th><th>Aceptación</th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each dimension as d (d.clave)}
+									{@const t = tasa(d.aceptados, d.emitidos)}
+									<tr>
+										<td class={vista === 'tipo' ? '' : 'font-mono-num'}>{claveDim(d.clave)}</td>
+										<td class="num">{nf.format(d.emitidos)}</td>
+										<td class="num">{nf.format(d.aceptados)}</td>
+										<td class="num" class:text-[#991b1b]={d.fallidos > 0}>{nf.format(d.fallidos)}</td>
+										<td>
+											<div class="flex items-center gap-2">
+												<span class="barra barra-ok" aria-hidden="true"><span style:width="{(t ?? 0) * 100}%"></span></span>
+												<span class="font-mono-num whitespace-nowrap text-xs">{pct(t)}</span>
+											</div>
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</section>
+
+				<!-- Caídas de APISUNAT -->
+				<section class="surface-card min-w-0 p-4 sm:p-5" aria-labelledby="g-caidas">
+					<h2 id="g-caidas" class="text-sm font-semibold text-[var(--ink-primary)]">Caídas de APISUNAT</h2>
+					{#if data.caidas.length === 0}
+						<p class="mt-3 text-sm text-[var(--ink-muted)]">APISUNAT respondió durante todo el rango.</p>
+					{:else}
+						<p class="mt-1 text-xs text-[var(--ink-muted)]">
+							{formatoDuracion(data.tiempo_caido_s * 1000)} sin servicio en total. Durante una caída la cola se pausa sin perder comprobantes.
+						</p>
+						<ol class="mt-3 space-y-2">
+							{#each data.caidas.toReversed().slice(0, 12) as c (c.inicio)}
+								<li class="flex items-baseline justify-between gap-3 text-xs">
+									<time class="font-mono-num text-[var(--ink-secondary)]" datetime={c.inicio}>
+										{new Date(c.inicio).toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+									</time>
+									{#if c.fin}
+										<span class="font-mono-num font-semibold text-[var(--ink-primary)]">{formatoDuracion(c.duracion_s * 1000)}</span>
+									{:else}
+										<span class="badge badge-err">En curso · {formatoDuracion(c.duracion_s * 1000)}</span>
+									{/if}
+								</li>
+							{/each}
+						</ol>
+					{/if}
+				</section>
+			</div>
 		</div>
 	{/if}
 </div>
