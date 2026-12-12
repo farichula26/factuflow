@@ -91,6 +91,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// Un byte de cuerpo ya: los proxies (Vite, Node, nginx) retienen los headers hasta el primero y el navegador
+	// no abría el EventSource hasta el primer ping.
+	if _, err := fmt.Fprint(w, ": conectado\n\n"); err != nil {
+		return
+	}
 	fl.Flush()
 	ping := time.NewTicker(pingSSE)
 	defer ping.Stop()

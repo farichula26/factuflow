@@ -464,3 +464,25 @@ func TestColasDTO(t *testing.T) {
 		t.Errorf("lag de emit = %d, want 2", got[0].Lag)
 	}
 }
+
+// Un proxy (Vite en desarrollo, Node/nginx delante) no reenvía los headers hasta el primer byte del cuerpo: sin un
+// comentario inicial el navegador esperaba al primer ping (15 s) para abrir el EventSource y la UI decía "Inactivo".
+func TestSSEEnviaUnByteAlConectar(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ts := httptest.NewServer(s.Routes())
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	req.AddCookie(ck)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b := make([]byte, 1)
+	if _, err := resp.Body.Read(b); err != nil || b[0] != ':' {
+		t.Fatalf("primer byte = %q, err = %v; want un comentario SSE inmediato", b, err)
+	}
+}

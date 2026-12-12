@@ -121,7 +121,9 @@
 							? 'En vivo'
 							: sseStore.status === 'reconectando'
 								? 'Reconectando'
-								: 'Inactivo'}
+								: sseStore.status === 'conectando'
+									? 'Conectando…'
+									: 'Inactivo'}
 					</span>
 				</div>
 
