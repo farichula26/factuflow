@@ -6,7 +6,7 @@
 	import { api, ApiError } from '$lib/api';
 	import { TIPOS_COMPROBANTE } from '$lib/catalogos';
 	import Grafica from '$lib/components/Grafica.svelte';
-	import { apilar, tasa } from '$lib/estadisticas';
+	import { apilar, soles, tasa } from '$lib/estadisticas';
 	import { sseStore } from '$lib/sse.svelte';
 	import { throttle } from '$lib/throttle';
 	import { turnos } from '$lib/turnos';
@@ -284,7 +284,7 @@
 			<div>
 				<dt>Emitidos</dt>
 				<dd class="font-mono-num">{nf.format(data.totales.emitidos)}</dd>
-				<p>S/ {nf.format(Number(data.totales.importe_pen))} aceptados</p>
+				<p>S/ {soles(data.totales.importe_pen)} aceptados</p>
 			</div>
 			<div>
 				<dt>Aceptación</dt>
@@ -351,7 +351,7 @@
 									<td class="num">{nf.format(p.rechazados)}</td>
 									<td class="num">{nf.format(p.error + p.excepcion + p.dlq)}</td>
 									<td class="num">{nf.format(p.en_proceso)}</td>
-									<td class="num">{nf.format(Number(p.importe_pen))}</td>
+									<td class="num">{soles(p.importe_pen)}</td>
 								</tr>
 							{/each}
 						</tbody>

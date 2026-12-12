@@ -11,3 +11,10 @@ export function apilar(series: number[][]): number[][] {
 export function tasa(aceptados: number, base: number): number | null {
 	return base > 0 ? aceptados / base : null;
 }
+
+const fmtSoles = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Importe decimal (string de la API) con 2 decimales; se formatea el string tal cual, sin pasar por float. */
+export function soles(importe: string): string {
+	return fmtSoles.format(importe as Intl.StringNumericLiteral);
+}
