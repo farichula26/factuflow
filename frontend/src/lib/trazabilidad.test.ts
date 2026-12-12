@@ -82,3 +82,10 @@ test('sin intentos', () => {
 	assert.equal(resumen.duracionMs, null);
 	assert.equal(resumen.texto, 'Encolado');
 });
+
+test('el resumen nombra el estado en español legible', () => {
+	const resumen = (estado: string) => trazar({ estado, intentos: [it(0, 'crear')] }).resumen.texto;
+	assert.equal(resumen('EXCEPCION'), 'Excepción');
+	assert.equal(resumen('DLQ'), 'En cuarentena (DLQ)');
+	assert.equal(resumen('PENDIENTE'), 'Esperando a SUNAT');
+});

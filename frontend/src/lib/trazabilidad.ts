@@ -65,6 +65,17 @@ function titulo(i: IntentoDTO, origen: string | undefined): [string, Tono] {
 
 const plural = (n: number, s: string) => `${n} ${s}${n === 1 ? '' : 's'}`;
 const ms = (iso: string) => Date.parse(iso);
+const ESTADOS: Record<string, string> = {
+	ENCOLADO: 'Encolado',
+	ENVIANDO: 'Enviando',
+	PENDIENTE: 'Esperando a SUNAT',
+	ACEPTADO: 'Aceptado',
+	RECHAZADO: 'Rechazado',
+	ERROR: 'Error',
+	EXCEPCION: 'Excepción',
+	DLQ: 'En cuarentena (DLQ)'
+};
+
 const esPendiente = (i: IntentoDTO) => i.op === 'poll' && i.resultado === 'pendiente';
 
 export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos'>): {
@@ -113,7 +124,7 @@ export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos'>)
 	const cabeza =
 		cpe.estado === 'ACEPTADO' && duracionMs !== null
 			? `Aceptado en ${formatoDuracion(duracionMs)}`
-			: cpe.estado.charAt(0) + cpe.estado.slice(1).toLowerCase();
+			: (ESTADOS[cpe.estado] ?? cpe.estado);
 	const partes = [cabeza];
 	if (reintentos) partes.push(plural(reintentos, 'reintento'));
 	if (reprocesos) partes.push(plural(reprocesos, 'reproceso'));

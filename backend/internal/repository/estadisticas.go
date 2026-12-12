@@ -127,7 +127,8 @@ func (r *Repo) errores(ctx context.Context, desde, hasta time.Time) ([]ErrorFrec
 	return out, rows.Err()
 }
 
-// mensajeDe devuelve el primer mensaje SUNAT que menciona el código, o el primero si ninguno lo hace.
+// mensajeDe devuelve el primer mensaje SUNAT que menciona el código; si ninguno lo nombra, el único mensaje que
+// haya, o "" (con varios no se le atribuye el de otro código).
 func mensajeDe(codigo string, sunat []byte) string {
 	var s struct{ Faults, Notas []string }
 	_ = json.Unmarshal(sunat, &s) // lo escribe el processor; si no es legible no hay mensaje
@@ -137,7 +138,7 @@ func mensajeDe(codigo string, sunat []byte) string {
 			return m
 		}
 	}
-	if len(msgs) > 0 {
+	if len(msgs) == 1 {
 		return msgs[0]
 	}
 	return ""

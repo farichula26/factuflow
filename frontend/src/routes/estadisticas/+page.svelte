@@ -505,7 +505,7 @@
 							{#each data.caidas.toReversed().slice(0, 12) as c (c.inicio)}
 								<li class="flex items-baseline justify-between gap-3 text-xs">
 									<time class="font-mono-num text-[var(--ink-secondary)]" datetime={c.inicio}>
-										{new Date(c.inicio).toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+										{new Date(c.inicio).toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })}
 									</time>
 									{#if c.fin}
 										<span class="font-mono-num font-semibold text-[var(--ink-primary)]">{formatoDuracion(c.duracion_s * 1000)}</span>
