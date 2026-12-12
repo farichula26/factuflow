@@ -18,7 +18,7 @@ func CodigosSUNAT(msgs []string) []string {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, m := range msgs {
-		c := codigoJSON(m)
+		c := CodigoJSON(m)
 		if !codigoValido.MatchString(c) {
 			c = ""
 			if sm := codigoRe.FindStringSubmatch(fechaRe.ReplaceAllString(m, " ")); sm != nil {
@@ -33,7 +33,9 @@ func CodigosSUNAT(msgs []string) []string {
 	return out
 }
 
-func codigoJSON(m string) string {
+// CodigoJSON extrae "code" del cuerpo de error de APISUNAT ({"code":"1033","message":...}); acepta string o
+// número y no lo valida. "" si m no es ese JSON.
+func CodigoJSON(m string) string {
 	if !strings.HasPrefix(strings.TrimSpace(m), "{") {
 		return ""
 	}
@@ -56,7 +58,7 @@ func MensajeSUNAT(m string) string {
 	var e struct {
 		Message string `json:"message"`
 	}
-	c := codigoJSON(m)
+	c := CodigoJSON(m)
 	if c == "" || json.Unmarshal([]byte(m), &e) != nil || e.Message == "" {
 		return m
 	}

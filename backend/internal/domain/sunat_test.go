@@ -45,3 +45,17 @@ func TestMensajeSUNAT(t *testing.T) {
 		}
 	}
 }
+
+func TestCodigoJSON(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"code":"1033","message":"ya existe"}`: "1033",
+		`{"code":1033}`:                         "1033",
+		`  {"code":"ERR"}`:                      "ERR", // sin validar: el caller decide
+		`{"message":"x"}`:                       "",
+		"1033: texto":                           "",
+	} {
+		if got := CodigoJSON(in); got != want {
+			t.Errorf("CodigoJSON(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

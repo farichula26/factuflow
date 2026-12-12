@@ -134,7 +134,7 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 	}
 	in.Error = err.Error()
 	var rej *provider.RejectedError
-	if errors.As(err, &rej) && codigoRechazo(rej.Detail) == "1033" {
+	if errors.As(err, &rej) && domain.CodigoJSON(rej.Detail) == "1033" {
 		// 1033 "Numeración repetida": el fileName ya existe en APISUNAT (un Send previo que getAll aún no listaba).
 		// No es un rechazo del CPE: se adopta el existente; si aún no aparece, se reintenta por la escalera.
 		if d, ferr := p.Provider.FindBySerieNumero(pctx, string(c.Tipo), c.Serie, c.Correlativo); ferr == nil && d != nil {
@@ -279,21 +279,6 @@ func (p *Processor) now() time.Time {
 		return time.Now()
 	}
 	return p.Now()
-}
-
-// codigoRechazo extrae "code" del cuerpo de error de APISUNAT ({"code":"1033","message":...}); acepta string o número.
-func codigoRechazo(detail string) string {
-	var e struct {
-		Code json.RawMessage `json:"code"`
-	}
-	if json.Unmarshal([]byte(detail), &e) != nil || len(e.Code) == 0 {
-		return ""
-	}
-	var s string
-	if json.Unmarshal(e.Code, &s) == nil {
-		return s
-	}
-	return string(e.Code)
 }
 
 func httpStatus(err error) int {
