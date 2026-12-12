@@ -370,7 +370,17 @@
 						{#each items as c (c.id)}
 							<tr class="row-hover cursor-pointer" onclick={() => (selectedId = c.id)}>
 								<td class="font-mono-num px-4 py-2.5 text-xs font-semibold whitespace-nowrap text-[var(--accent)]">
-									{c.serie}-{String(c.correlativo).padStart(8, '0')}
+									<!-- Enlace real: con teclado (Enter) abre el panel; Ctrl/clic medio abre la página del caso. -->
+									<a
+										href="/comprobantes/{c.id}"
+										class="hover:underline"
+										onclick={(e) => {
+											e.stopPropagation();
+											if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+											e.preventDefault();
+											selectedId = c.id;
+										}}>{c.serie}-{String(c.correlativo).padStart(8, '0')}</a
+									>
 								</td>
 								<td class="px-4 py-2.5 text-xs">{TIPOS_COMPROBANTE[c.tipo] ?? c.tipo}</td>
 								<td class="px-4 py-2.5 text-xs">

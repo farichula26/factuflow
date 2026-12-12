@@ -11,6 +11,13 @@
 		onClose: () => void;
 		onUpdated?: () => void;
 	} = $props();
+
+	// Al abrir, el foco entra al panel (teclado y lector de pantalla quedan en el diálogo); al cerrar vuelve a donde estaba.
+	function enfocar(node: HTMLElement) {
+		const previo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		node.focus();
+		return { destroy: () => previo?.focus() };
+	}
 </script>
 
 <svelte:window
@@ -31,10 +38,12 @@
 		></button>
 
 		<div
-			class="drawer-panel relative z-10 flex h-full w-full max-w-2xl flex-col bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]"
+			class="drawer-panel relative z-10 flex outline-none h-full w-full max-w-2xl flex-col bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]"
 			role="dialog"
 			aria-modal="true"
 			aria-label="Detalle de comprobante"
+			tabindex="-1"
+			use:enfocar
 			in:drawerSlide={{ duration: 240 }}
 			out:drawerSlide={{ duration: 180 }}
 		>
