@@ -1,6 +1,7 @@
 services:
   postgres:
     image: docker.io/library/postgres:16-alpine
+    shm_size: 256mb # las consultas paralelas de Estadísticas usan memoria compartida; 64 MB por defecto se agota
     environment:
       POSTGRES_USER: factuflow
       POSTGRES_PASSWORD: factuflow

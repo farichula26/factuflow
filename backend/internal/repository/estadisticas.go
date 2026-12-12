@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/farid/factuflow/internal/domain"
 )
@@ -53,26 +54,23 @@ type Estadisticas struct {
 // shortcut: consultas en vivo, 1–3 s para un año; pasar a vistas materializadas si crece
 func (r *Repo) Estadisticas(ctx context.Context, desde, hasta time.Time, trunc string) (Estadisticas, error) {
 	fin := hasta.AddDate(0, 0, 1) // latencia y caídas se filtran por instante: [desde, hasta+1día)
+	// Las secciones son independientes: en paralelo, el tiempo total es el de la más lenta y no la suma.
+	// Cada goroutine escribe campos distintos de e (también de e.Tiempos).
 	e := Estadisticas{}
-	var err error
-	if e.Serie, err = r.serie(ctx, desde, hasta, trunc); err != nil {
-		return e, err
-	}
-	if e.Errores, err = r.errores(ctx, desde, hasta); err != nil {
-		return e, err
-	}
-	if e.PorResultado, e.PorHTTP, err = r.tecnicos(ctx, desde, hasta); err != nil {
-		return e, err
-	}
-	if e.Tiempos, err = r.tiempos(ctx, desde, hasta, fin); err != nil {
-		return e, err
-	}
-	for col, dst := range map[string]*[]Dimension{"origen": &e.PorOrigen, "tipo": &e.PorTipo, "serie": &e.PorSerie} {
-		if *dst, err = r.dimension(ctx, col, desde, hasta); err != nil {
-			return e, err
-		}
-	}
-	e.Caidas, err = r.Caidas(ctx, desde, fin)
+	g, ctx := errgroup.WithContext(ctx)
+	// Con más consultas a la vez, varios usuarios agotan el /dev/shm de 64 MB que Docker da por defecto a Postgres
+	// (consultas paralelas → "could not resize shared memory segment"): medido con 5 usuarios y un año de datos.
+	g.SetLimit(3)
+	// Las más pesadas primero (medido con un año, ~365k CPE): así ninguna queda sola al final.
+	g.Go(func() error { return r.aceptacion(ctx, desde, hasta, &e.Tiempos) })
+	g.Go(func() error { return r.reintentos(ctx, desde, hasta, &e.Tiempos) })
+	g.Go(func() (err error) { e.Errores, err = r.errores(ctx, desde, hasta); return })
+	g.Go(func() error { return r.latencia(ctx, desde, fin, &e.Tiempos) })
+	g.Go(func() (err error) { e.Serie, err = r.serie(ctx, desde, hasta, trunc); return })
+	g.Go(func() (err error) { e.PorOrigen, e.PorTipo, e.PorSerie, err = r.dimensiones(ctx, desde, hasta); return })
+	g.Go(func() (err error) { e.PorResultado, e.PorHTTP, err = r.tecnicos(ctx, desde, hasta); return })
+	g.Go(func() (err error) { e.Caidas, err = r.Caidas(ctx, desde, fin); return })
+	err := g.Wait()
 	return e, err
 }
 
@@ -159,46 +157,72 @@ func (r *Repo) tecnicos(ctx context.Context, desde, hasta time.Time) (map[string
 	return map[string]int{"transitorio": tr, "ambiguo": am, "dlq": dlq}, map[string]int{"4xx": h4, "5xx": h5, "red": red}, nil
 }
 
-func (r *Repo) tiempos(ctx context.Context, desde, hasta, fin time.Time) (Tiempos, error) {
-	var t Tiempos
+// aceptacion llena los percentiles de segundos desde la creación hasta el primer intento aceptado.
+func (r *Repo) aceptacion(ctx context.Context, desde, hasta time.Time, t *Tiempos) error {
 	if err := r.Pool.QueryRow(ctx, `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY s), percentile_cont(0.9) WITHIN GROUP (ORDER BY s), max(s)
 		FROM (SELECT extract(epoch FROM min(i.created_at) - c.created_at)::float8 AS s
 			FROM comprobantes c JOIN intentos i ON i.comprobante_id=c.id AND i.resultado='aceptado'
 			WHERE c.fecha_emision BETWEEN $1 AND $2 GROUP BY c.id, c.created_at) x`, desde, hasta).
 		Scan(&t.AceptacionP50, &t.AceptacionP90, &t.AceptacionMax); err != nil {
-		return t, fmt.Errorf("tiempos de aceptación: %w", err)
+		return fmt.Errorf("tiempos de aceptación: %w", err)
 	}
-	if err := r.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.estado IN ('ACEPTADO','RECHAZADO','ERROR','EXCEPCION','DLQ')),
-		count(*) FILTER (WHERE EXISTS (SELECT 1 FROM intentos i WHERE i.comprobante_id=c.id AND i.resultado IN ('transitorio','ambiguo'))),
-		count(*) FILTER (WHERE EXISTS (SELECT 1 FROM intentos i WHERE i.comprobante_id=c.id AND i.op IN ('reenvio','edicion')))
-		FROM comprobantes c WHERE c.fecha_emision BETWEEN $1 AND $2`, desde, hasta).
+	return nil
+}
+
+// reintentos cuenta los CPE finalizados, los que tuvieron reintentos automáticos y los reprocesados a mano.
+func (r *Repo) reintentos(ctx context.Context, desde, hasta time.Time, t *Tiempos) error {
+	// Una agregación de los intentos relevantes de los CPE del rango, en vez de dos EXISTS por CPE (1,9 s → 0,4 s en un año).
+	if err := r.Pool.QueryRow(ctx, `WITH c AS (SELECT id, estado FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2),
+		r AS (SELECT i.comprobante_id, bool_or(i.resultado IN ('transitorio','ambiguo')) AS reintento,
+				bool_or(i.op IN ('reenvio','edicion')) AS reproceso
+			FROM intentos i JOIN c ON c.id = i.comprobante_id
+			WHERE i.resultado IN ('transitorio','ambiguo') OR i.op IN ('reenvio','edicion') GROUP BY 1)
+		SELECT count(*) FILTER (WHERE c.estado IN ('ACEPTADO','RECHAZADO','ERROR','EXCEPCION','DLQ')),
+			count(*) FILTER (WHERE r.reintento), count(*) FILTER (WHERE r.reproceso)
+		FROM c LEFT JOIN r ON r.comprobante_id = c.id`, desde, hasta).
 		Scan(&t.Finalizados, &t.ConReintentos, &t.ConReprocesos); err != nil {
-		return t, fmt.Errorf("reintentos: %w", err)
+		return fmt.Errorf("reintentos: %w", err)
 	}
+	return nil
+}
+
+// latencia llena los percentiles de duración de send/poll a APISUNAT, por hora real en [desde, fin).
+func (r *Repo) latencia(ctx context.Context, desde, fin time.Time, t *Tiempos) error {
 	if err := r.Pool.QueryRow(ctx, `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY duracion_ms), percentile_cont(0.9) WITHIN GROUP (ORDER BY duracion_ms)
 		FROM intentos WHERE op IN ('send','poll') AND duracion_ms IS NOT NULL AND created_at >= $1 AND created_at < $2`, desde, fin).
 		Scan(&t.LatenciaP50, &t.LatenciaP90); err != nil {
-		return t, fmt.Errorf("latencia de APISUNAT: %w", err)
+		return fmt.Errorf("latencia de APISUNAT: %w", err)
 	}
-	return t, nil
+	return nil
 }
 
 // dimension agrupa por una columna fija (origen, tipo o serie; nunca entrada del usuario).
-func (r *Repo) dimension(ctx context.Context, col string, desde, hasta time.Time) ([]Dimension, error) {
-	rows, err := r.Pool.Query(ctx, fmt.Sprintf(`SELECT %s::text, count(*), count(*) FILTER (WHERE estado='ACEPTADO'),
+// dimensiones agrupa los CPE del rango por origen, tipo y serie en un solo recorrido (GROUPING SETS).
+func (r *Repo) dimensiones(ctx context.Context, desde, hasta time.Time) (origen, tipo, serie []Dimension, err error) {
+	rows, err := r.Pool.Query(ctx, `SELECT CASE WHEN GROUPING(origen) = 0 THEN 'origen' WHEN GROUPING(tipo) = 0 THEN 'tipo' ELSE 'serie' END,
+		COALESCE(origen, tipo::text, serie::text), count(*), count(*) FILTER (WHERE estado='ACEPTADO'),
 		count(*) FILTER (WHERE estado IN ('RECHAZADO','ERROR','EXCEPCION','DLQ'))
-		FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 2 DESC, 1`, col), desde, hasta)
+		FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2
+		GROUP BY GROUPING SETS ((origen), (tipo), (serie)) ORDER BY 1, 3 DESC, 2`, desde, hasta)
 	if err != nil {
-		return nil, fmt.Errorf("estadísticas por %s: %w", col, err)
+		return nil, nil, nil, fmt.Errorf("estadísticas por dimensión: %w", err)
 	}
 	defer rows.Close()
-	out := []Dimension{}
+	origen, tipo, serie = []Dimension{}, []Dimension{}, []Dimension{}
 	for rows.Next() {
+		var dim string
 		var d Dimension
-		if err := rows.Scan(&d.Clave, &d.Emitidos, &d.Aceptados, &d.Fallidos); err != nil {
-			return nil, fmt.Errorf("leer %s: %w", col, err)
+		if err := rows.Scan(&dim, &d.Clave, &d.Emitidos, &d.Aceptados, &d.Fallidos); err != nil {
+			return nil, nil, nil, fmt.Errorf("leer dimensión: %w", err)
 		}
-		out = append(out, d)
+		switch dim {
+		case "origen":
+			origen = append(origen, d)
+		case "tipo":
+			tipo = append(tipo, d)
+		default:
+			serie = append(serie, d)
+		}
 	}
-	return out, rows.Err()
+	return origen, tipo, serie, rows.Err()
 }

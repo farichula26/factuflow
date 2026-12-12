@@ -112,16 +112,22 @@ func TestEstadisticasTiempos(t *testing.T) {
 		t.Fatal(err)
 	}
 	sembrar(t, r, hoy, "ui", domain.EstadoEnviando, Intento{Op: "send", Resultado: "transitorio", DuracionMs: 300})
+	// Un CPE con dos reintentos y dos ediciones cuenta una vez en cada cifra.
+	doble := sembrar(t, r, hoy, "ui", domain.EstadoError, Intento{Op: "send", Resultado: "transitorio"})
+	if _, err := pool.Exec(context.Background(), `INSERT INTO intentos (comprobante_id, op, resultado) VALUES
+		($1,'send','ambiguo'), ($1,'edicion',NULL), ($1,'reenvio',NULL)`, doble); err != nil {
+		t.Fatal(err)
+	}
 
 	e, err := r.Estadisticas(context.Background(), hoy, hoy, "day")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tm := e.Tiempos
-	if tm.AceptacionP50 == nil || *tm.AceptacionP50 != 120 || tm.Finalizados != 1 || tm.ConReintentos != 1 {
+	if tm.AceptacionP50 == nil || *tm.AceptacionP50 != 120 || tm.Finalizados != 2 || tm.ConReintentos != 2 || tm.ConReprocesos != 1 {
 		t.Fatalf("tiempos = %+v p50=%v", tm, tm.AceptacionP50)
 	}
-	if tm.LatenciaP50 == nil || *tm.LatenciaP50 != 300 || e.PorResultado["transitorio"] != 1 || e.PorHTTP["red"] != 1 {
+	if tm.LatenciaP50 == nil || *tm.LatenciaP50 != 300 || e.PorResultado["transitorio"] != 2 || e.PorHTTP["red"] != 3 {
 		t.Fatalf("latencia=%v por_resultado=%v por_http=%v", tm.LatenciaP50, e.PorResultado, e.PorHTTP)
 	}
 }
@@ -187,7 +193,7 @@ func TestEstadisticasErroresPorFechaEmision(t *testing.T) {
 		return Intento{Op: "send", Resultado: "rechazado", Codigos: []string{cod}, SUNAT: []byte(`{"faults":["` + cod + `: x"]}`)}
 	}
 	sembrar(t, r, hoy.AddDate(0, 0, -1), "ui", domain.EstadoError, rech("2017")) // emitido ayer, rechazado hoy: fuera
-	dentro := sembrar(t, r, hoy, "ui", domain.EstadoError, rech("3105"))          // emitido hoy, rechazado mañana: dentro
+	dentro := sembrar(t, r, hoy, "ui", domain.EstadoError, rech("3105"))         // emitido hoy, rechazado mañana: dentro
 	if _, err := r.Pool.Exec(ctx, `UPDATE intentos SET created_at = created_at + interval '1 day' WHERE comprobante_id=$1`, dentro); err != nil {
 		t.Fatal(err)
 	}

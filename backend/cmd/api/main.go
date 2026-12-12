@@ -40,7 +40,16 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	pcfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	// Sin workers paralelos de Postgres: Estadísticas ya reparte sus consultas entre conexiones, y los workers piden
+	// memoria compartida que agota el /dev/shm de 64 MB de un contenedor por defecto (error SQLSTATE 53100 con 5 usuarios).
+	if _, ok := pcfg.ConnConfig.RuntimeParams["max_parallel_workers_per_gather"]; !ok {
+		pcfg.ConnConfig.RuntimeParams["max_parallel_workers_per_gather"] = "0"
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
 		return err
 	}
