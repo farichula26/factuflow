@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { api, ApiError } from '$lib/api';
 	import { badgeClassEstadoCp, CODIGOS_COMP_VALIDACION } from '$lib/catalogos';
+	import { fechaLima } from '$lib/fechas';
 	import type { ValidacionDTO } from '$lib/types';
 
 	let simulado = $state(false);
@@ -14,7 +15,7 @@
 	let codComp = $state('01');
 	let serie = $state('F001');
 	let numero = $state('749');
-	let fechaEmision = $state(new Date().toISOString().slice(0, 10));
+	let fechaEmision = $state(fechaLima());
 	let monto = $state('236.00');
 
 	async function cargar() {

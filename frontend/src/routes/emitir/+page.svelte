@@ -14,6 +14,7 @@
 		UNIDADES_MEDIDA
 	} from '$lib/catalogos';
 	import ApisunatCaida from '$lib/components/ApisunatCaida.svelte';
+	import { fechaLima } from '$lib/fechas';
 	import { draftStore } from '$lib/draft.svelte';
 	import { sessionStore } from '$lib/session.svelte';
 	import { sseStore } from '$lib/sse.svelte';
@@ -30,7 +31,7 @@
 		TipoComprobante
 	} from '$lib/types';
 
-	const hoy = () => new Date().toISOString().slice(0, 10);
+	const hoy = () => fechaLima();
 
 	type RegimenEspecial = 'ninguno' | 'detraccion' | 'retencion' | 'percepcion';
 

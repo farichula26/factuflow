@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js';
+import { fechaLima } from './fechas';
 import type { CPERequest, CuotaDTO, ItemDTO, LineaDTO, TotalesDTO } from './types';
 
 const D = Decimal.clone({ rounding: Decimal.ROUND_HALF_UP, precision: 28 });
@@ -217,7 +218,7 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18'): CalculoVa
 		if (cuotas.length === 0) {
 			errores.push('El pago a crédito requiere al menos una cuota.');
 		}
-		const emision = req.fecha_emision || new Date().toISOString().slice(0, 10);
+		const emision = req.fecha_emision || fechaLima();
 		cuotas.forEach((q: CuotaDTO, idx: number) => {
 			const m = dec(q.monto, '0');
 			if (!m.isFinite() || m.lte(0)) {

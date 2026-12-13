@@ -2,6 +2,7 @@
 	import { api, ApiError } from '$lib/api';
 	import { badgeClassEstado, TIPOS_COMPROBANTE } from '$lib/catalogos';
 	import CpeDrawer from '$lib/components/CpeDrawer.svelte';
+	import { fechaLima } from '$lib/fechas';
 	import { sseStore } from '$lib/sse.svelte';
 	import type { CPEResponse, KPIsResponse, ResilienciaResponse, SerieDTO } from '$lib/types';
 
@@ -17,19 +18,16 @@
 	let selectedCpeId = $state<string | null>(null);
 
 	function rangoMesActual() {
-		const hoy = new Date();
-		const y = hoy.getFullYear();
-		const m = String(hoy.getMonth() + 1).padStart(2, '0');
-		desde = `${y}-${m}-01`;
-		hasta = hoy.toISOString().slice(0, 10);
+		hasta = fechaLima();
+		desde = `${hasta.slice(0, 8)}01`;
 	}
 
 	function aplicarRangoDias(dias: number) {
 		const hoy = new Date();
 		const ini = new Date(hoy);
 		ini.setDate(hoy.getDate() - dias);
-		desde = ini.toISOString().slice(0, 10);
-		hasta = hoy.toISOString().slice(0, 10);
+		desde = fechaLima(ini);
+		hasta = fechaLima(hoy);
 		cargar();
 	}
 
