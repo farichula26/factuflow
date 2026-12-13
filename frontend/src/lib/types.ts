@@ -121,6 +121,12 @@ export interface IntentoDTO {
 	notas?: string[];
 }
 
+export interface CaidaDTO {
+	inicio: string;
+	fin: string | null;
+	duracion_s: number;
+}
+
 export interface CPEResponse {
 	id: string;
 	file_name: string;
@@ -151,6 +157,7 @@ export interface CPEResponse {
 	notas?: string[];
 	reprocesos?: number;
 	origen?: string;
+	caidas?: CaidaDTO[];
 }
 
 export interface ImpresionDTO {
@@ -245,7 +252,7 @@ export interface EstadisticasResponse {
 	por_origen: DimensionEstDTO[];
 	por_tipo: DimensionEstDTO[];
 	por_serie: DimensionEstDTO[];
-	caidas: { inicio: string; fin: string | null; duracion_s: number }[];
+	caidas: CaidaDTO[];
 	tiempo_caido_s: number;
 	disponibilidad: number;
 }

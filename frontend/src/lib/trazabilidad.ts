@@ -1,5 +1,5 @@
 // Traduce los intentos de un comprobante a una línea de tiempo legible.
-import type { CPEResponse, IntentoDTO } from './types';
+import type { CaidaDTO, CPEResponse, IntentoDTO } from './types';
 
 export type Tono = 'neutro' | 'ok' | 'aviso' | 'error';
 
@@ -77,19 +77,65 @@ const ESTADOS: Record<string, string> = {
 };
 
 const esPendiente = (i: IntentoDTO) => i.op === 'poll' && i.resultado === 'pendiente';
+const EN_VUELO = new Set(['ENCOLADO', 'ENVIANDO', 'PENDIENTE']);
+// Tras estos resultados el caso sale de la cola: una caída posterior no lo detuvo.
+const FUERA_DE_COLA = new Set(['aceptado', 'rechazado', 'excepcion', 'dlq']);
 
-export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos'>): {
+// Caídas de APISUNAT que retuvieron el caso en cola, a la hora en que lo afectaron (no antes de crearlo).
+function caidasDelCaso(intentos: IntentoDTO[], caidas: CaidaDTO[]): { c: CaidaDTO; at: string }[] {
+	if (intentos.length === 0) return [];
+	const crear = intentos[0].created_at;
+	return caidas
+		.map((c) => ({ c, at: ms(c.inicio) < ms(crear) ? crear : c.inicio }))
+		.filter(({ at }) => {
+			const previo = intentos.findLast((i) => ms(i.created_at) <= ms(at));
+			return !FUERA_DE_COLA.has(previo?.resultado ?? '');
+		})
+		.sort((a, b) => ms(a.at) - ms(b.at));
+}
+
+export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos' | 'caidas'>): {
 	eventos: EventoTraza[];
 	resumen: ResumenTraza;
 } {
 	const intentos = cpe.intentos ?? [];
+	const caidas = caidasDelCaso(intentos, cpe.caidas ?? []);
 	const eventos: EventoTraza[] = [];
 	let finAnterior: number | null = null;
+	let q = 0;
+	const caidaAntesDe = (t: number) => q < caidas.length && ms(caidas[q].at) < t;
+	const volcarCaidas = (t: number) => {
+		for (; caidaAntesDe(t); q++) {
+			const { c, at } = caidas[q];
+			eventos.push({
+				clave: `caida-${q}`,
+				titulo: c.fin
+					? 'APISUNAT no respondió: el envío esperó en cola'
+					: 'APISUNAT no responde: el envío espera en cola',
+				detalle: c.fin
+					? `Caída de ${formatoDuracion(c.duracion_s * 1000)} · no gastó reintentos`
+					: 'Se enviará solo cuando vuelva · no gasta reintentos',
+				codigos: [],
+				mensajes: [],
+				tono: 'aviso',
+				at,
+				desdeAnteriorMs: finAnterior === null ? 0 : ms(at) - finAnterior,
+				agrupados: 1
+			});
+			finAnterior = ms(at);
+		}
+	};
 	for (let k = 0; k < intentos.length; k++) {
 		const i = intentos[k];
+		volcarCaidas(ms(i.created_at));
 		let ultimo = i;
 		let n = 1;
-		while (esPendiente(i) && k + 1 < intentos.length && esPendiente(intentos[k + 1])) {
+		while (
+			esPendiente(i) &&
+			k + 1 < intentos.length &&
+			esPendiente(intentos[k + 1]) &&
+			!caidaAntesDe(ms(intentos[k + 1].created_at))
+		) {
 			ultimo = intentos[++k];
 			n++;
 		}
@@ -115,6 +161,7 @@ export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos'>)
 		});
 		finAnterior = ms(ultimo.created_at);
 	}
+	volcarCaidas(Infinity);
 
 	const reintentos = intentos.filter((i) => i.resultado === 'transitorio' || i.resultado === 'ambiguo').length;
 	const reprocesos = intentos.filter((i) => i.op === 'reenvio' || i.op === 'edicion').length;
@@ -126,6 +173,7 @@ export function trazar(cpe: Pick<CPEResponse, 'estado' | 'origen' | 'intentos'>)
 			? `Aceptado en ${formatoDuracion(duracionMs)}`
 			: (ESTADOS[cpe.estado] ?? cpe.estado);
 	const partes = [cabeza];
+	if (EN_VUELO.has(cpe.estado) && caidas.some(({ c }) => !c.fin)) partes.push('esperando a APISUNAT');
 	if (reintentos) partes.push(plural(reintentos, 'reintento'));
 	if (reprocesos) partes.push(plural(reprocesos, 'reproceso'));
 	return { eventos, resumen: { texto: partes.join(' · '), duracionMs, reintentos, reprocesos } };

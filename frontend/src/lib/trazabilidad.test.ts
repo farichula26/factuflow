@@ -89,3 +89,53 @@ test('el resumen nombra el estado en español legible', () => {
 	assert.equal(resumen('DLQ'), 'En cuarentena (DLQ)');
 	assert.equal(resumen('PENDIENTE'), 'Esperando a SUNAT');
 });
+
+const caida = (ini: number, fin: number | null) => ({
+	inicio: at(ini),
+	fin: fin === null ? null : at(fin),
+	duracion_s: (fin ?? ini + 30) - ini
+});
+
+test('una caída cerrada se intercala en orden y explica la espera', () => {
+	const { eventos, resumen } = trazar({
+		estado: 'ACEPTADO',
+		intentos: [it(0, 'crear'), it(42, 'send', { resultado: 'ok' }), it(100, 'poll', { resultado: 'aceptado' })],
+		caidas: [caida(1, 41)]
+	});
+	assert.deepEqual(
+		eventos.map((e) => e.titulo),
+		['Creado desde la interfaz', 'APISUNAT no respondió: el envío esperó en cola', 'Enviado a APISUNAT', 'Aceptado por SUNAT']
+	);
+	assert.equal(eventos[1].tono, 'aviso');
+	assert.equal(eventos[1].detalle, 'Caída de 40 s · no gastó reintentos');
+	assert.equal(eventos[2].desdeAnteriorMs, 41_000);
+	assert.equal(resumen.reintentos, 0);
+});
+
+test('una caída en curso se ve en el resumen', () => {
+	const { eventos, resumen } = trazar({ estado: 'ENVIANDO', intentos: [it(0, 'crear')], caidas: [caida(1, null)] });
+	assert.equal(eventos[1].titulo, 'APISUNAT no responde: el envío espera en cola');
+	assert.equal(eventos[1].detalle, 'Se enviará solo cuando vuelva · no gasta reintentos');
+	assert.equal(resumen.texto, 'Enviando · esperando a APISUNAT');
+});
+
+test('una caída mientras el caso estaba fuera de la cola no se le atribuye', () => {
+	const { eventos } = trazar({
+		estado: 'ACEPTADO',
+		intentos: [
+			it(0, 'crear'),
+			it(5, 'send', { resultado: 'rechazado', codigos: ['2017'] }),
+			it(300, 'edicion'),
+			it(310, 'send', { resultado: 'ok' }),
+			it(400, 'poll', { resultado: 'aceptado' })
+		],
+		caidas: [caida(100, 200)]
+	});
+	assert.ok(!eventos.some((e) => e.titulo.startsWith('APISUNAT no')));
+});
+
+test('una caída que ya venía de antes aparece al crear', () => {
+	const { eventos } = trazar({ estado: 'ENVIANDO', intentos: [it(0, 'crear')], caidas: [caida(-600, null)] });
+	assert.equal(eventos[0].titulo, 'Creado desde la interfaz');
+	assert.equal(eventos[1].at, at(0));
+});

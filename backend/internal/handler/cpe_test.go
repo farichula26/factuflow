@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -282,5 +283,37 @@ func TestListarPorEventoValidacion(t *testing.T) {
 	}
 	if rec := do(t, s, http.MethodGet, "/api/cpe?codigo=2017&resultado=rechazado&reprocesos_min=2", "", ck); rec.Code != 200 {
 		t.Errorf("válido: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// La cola se pausa sin gastar intentos durante una caída: el detalle trae las caídas que vivió el caso para que la
+// línea de tiempo muestre la espera.
+func TestDetalleIncluyeCaidasQueVivioElCaso(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ctx := context.Background()
+	antes := time.Now().Add(-time.Hour)
+	if err := s.Repo.AbrirCaida(ctx, antes); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Repo.CerrarCaida(ctx, antes.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	id := crearCPE(t, s, ck)
+	if err := s.Repo.AbrirCaida(ctx, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	rec := do(t, s, http.MethodGet, "/api/cpe/"+id, "", ck)
+	var det struct {
+		Estado string
+		Caidas []struct {
+			Inicio    time.Time
+			Fin       *time.Time
+			DuracionS float64 `json:"duracion_s"`
+		}
+	}
+	decode(t, rec, &det)
+	if rec.Code != 200 || len(det.Caidas) != 1 || det.Caidas[0].Fin != nil || det.Caidas[0].DuracionS <= 0 {
+		t.Errorf("caídas del caso (%s) = %+v; want solo la abierta tras crearlo", det.Estado, det.Caidas)
 	}
 }

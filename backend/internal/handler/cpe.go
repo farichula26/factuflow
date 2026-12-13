@@ -164,7 +164,24 @@ func (s *Server) obtenerCPE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.detalle(c, t, intentos))
+	d := s.detalle(c, t, intentos)
+	if len(intentos) > 0 {
+		// La cola se pausa sin gastar intentos: las caídas que vivió el caso explican esa espera en su línea de tiempo.
+		ahora, desde := time.Now(), intentos[0].CreatedAt
+		hasta := intentos[len(intentos)-1].CreatedAt
+		if c.Estado == domain.EstadoEncolado || c.Estado == domain.EstadoEnviando || c.Estado == domain.EstadoPendiente {
+			hasta = ahora
+		}
+		cs, err := s.Repo.Caidas(r.Context(), desde, hasta)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		if len(cs) > 0 {
+			d.Caidas, _, _ = resumirCaidas(cs, desde, hasta, ahora)
+		}
+	}
+	writeJSON(w, http.StatusOK, d)
 }
 
 func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {

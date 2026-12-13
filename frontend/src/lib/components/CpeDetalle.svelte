@@ -44,6 +44,12 @@
 			if (ev.comprobante_id === cpeId) {
 				cargar(cpeId);
 				onUpdated?.();
+			} else if (
+				(ev.detalle === 'apisunat_caida' || ev.detalle === 'apisunat_ok') &&
+				cpe &&
+				['ENCOLADO', 'ENVIANDO', 'PENDIENTE'].includes(cpe.estado)
+			) {
+				cargar(cpeId); // la línea de tiempo muestra la caída que retiene este caso
 			}
 		});
 		return unsub;
