@@ -3,11 +3,13 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api } from '$lib/api';
+	import { urlLogin } from '$lib/redireccion';
 	import { sessionStore } from '$lib/session.svelte';
 	import { sseStore } from '$lib/sse.svelte';
 
 	let { children } = $props();
 	let mobileMenuOpen = $state(false);
+	let reintentarAhora = () => {};
 
 	const isLogin = $derived(page.url.pathname === '/login');
 	const isStandaloneCopilot = $derived(
@@ -29,16 +31,29 @@
 	$effect(() => {
 		if (isLogin) return;
 		let alive = true;
-		sessionStore.refresh().then((u) => {
-			if (!alive) return;
-			if (!u) {
-				goto('/login');
-			} else if (!isPrint) {
-				sseStore.connect();
-			}
-		});
+		let reintento: ReturnType<typeof setTimeout> | undefined;
+		const comprobar = () => {
+			clearTimeout(reintento);
+			sessionStore.refresh().then(
+				(u) => {
+					if (!alive) return;
+					if (!u) {
+						goto(urlLogin(page.url.pathname + page.url.search));
+					} else if (!isPrint) {
+						sseStore.connect();
+					}
+				},
+				// Servidor caído o reiniciándose: no es un cierre de sesión; se reintenta sin salir de la página.
+				() => {
+					if (alive) reintento = setTimeout(comprobar, 3000);
+				}
+			);
+		};
+		reintentarAhora = comprobar;
+		comprobar();
 		return () => {
 			alive = false;
+			clearTimeout(reintento);
 		};
 	});
 
@@ -60,6 +75,14 @@
 
 {#if isLogin}
 	{@render children()}
+{:else if sessionStore.sinConexion && !sessionStore.user}
+	<div class="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] px-4">
+		<div class="surface-card max-w-sm px-5 py-4 text-sm text-[var(--ink-secondary)]" role="status">
+			<p class="font-medium text-[var(--ink-primary)]">No se puede conectar con el servidor.</p>
+			<p class="mt-1">Reintentando cada pocos segundos; cuando responda, seguirás en esta misma página.</p>
+			<button type="button" class="btn-secondary mt-3" onclick={() => reintentarAhora()}>Reintentar ahora</button>
+		</div>
+	</div>
 {:else if sessionStore.loading && !sessionStore.user}
 	<div class="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)]">
 		<div class="surface-card px-5 py-4 text-sm text-[var(--ink-secondary)]">

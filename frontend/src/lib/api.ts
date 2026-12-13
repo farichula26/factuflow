@@ -1,4 +1,5 @@
 import { goto } from '$app/navigation';
+import { urlLogin } from './redireccion';
 import type {
 	AgentChatMessage,
 	APIKeyDTO,
@@ -49,7 +50,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
 	if (res.status === 401 && !path.startsWith('/api/login')) {
 		if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-			await goto('/login');
+			await goto(urlLogin(window.location.pathname + window.location.search));
 		}
 		throw new ApiError(401, 'Sesión expirada o no autenticada');
 	}
@@ -210,7 +211,7 @@ export async function streamAgentChat(
 	});
 
 	if (res.status === 401) {
-		await goto('/login');
+		await goto(urlLogin(window.location.pathname + window.location.search));
 		throw new ApiError(401, 'No autenticado');
 	}
 	if (!res.ok || !res.body) {

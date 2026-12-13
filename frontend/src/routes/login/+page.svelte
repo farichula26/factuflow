@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { api, ApiError } from '$lib/api';
+	import { destinoTrasLogin } from '$lib/redireccion';
 	import { sessionStore } from '$lib/session.svelte';
 	import { sseStore } from '$lib/sse.svelte';
 
@@ -18,7 +20,7 @@
 			await api.login(usuario.trim(), clave);
 			await sessionStore.refresh();
 			sseStore.connect();
-			await goto('/');
+			await goto(destinoTrasLogin(page.url.searchParams.get('volver')));
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'No se pudo iniciar sesión.';
 		} finally {
