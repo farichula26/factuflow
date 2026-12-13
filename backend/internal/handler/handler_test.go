@@ -486,3 +486,31 @@ func TestSSEEnviaUnByteAlConectar(t *testing.T) {
 		t.Fatalf("primer byte = %q, err = %v; want un comentario SSE inmediato", b, err)
 	}
 }
+
+// La sesión vence tras 12 h sin uso, no 12 h después del login: cada petición (como mucho cada 5 min) la renueva.
+func TestSesionSeRenuevaConElUso(t *testing.T) {
+	s, _ := nuevoServer(t)
+	vieja := &http.Cookie{Name: "ff_session", Value: s.firmar("admin", time.Now().Add(time.Hour))} // emitida hace 11 h
+	rec := do(t, s, http.MethodGet, "/api/me", "", vieja)
+	cs := rec.Result().Cookies()
+	if rec.Code != 200 || len(cs) != 1 || cs[0].Name != "ff_session" || !cs[0].HttpOnly || cs[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("renovación: %d %v", rec.Code, cs)
+	}
+	if _, exp, ok := s.verificar(cs[0].Value, time.Now()); !ok || time.Until(exp) < duracionSesion-time.Minute {
+		t.Errorf("la renovada vence en %v; want ≈ %v", time.Until(exp), duracionSesion)
+	}
+	if cs[0].MaxAge != int(duracionSesion/time.Second) {
+		t.Errorf("MaxAge = %d", cs[0].MaxAge)
+	}
+
+	nueva := &http.Cookie{Name: "ff_session", Value: s.firmar("admin", time.Now().Add(duracionSesion))}
+	if rec := do(t, s, http.MethodGet, "/api/me", "", nueva); rec.Code != 200 || len(rec.Result().Cookies()) != 0 {
+		t.Errorf("recién emitida no se renueva: %d %v", rec.Code, rec.Result().Cookies())
+	}
+
+	// Cerrar sesión con una cookie vieja no debe renovarla: la única Set-Cookie es la que la borra.
+	rec = do(t, s, http.MethodPost, "/api/logout", "", vieja)
+	if cs := rec.Result().Cookies(); rec.Code != http.StatusNoContent || len(cs) != 1 || cs[0].MaxAge >= 0 {
+		t.Errorf("logout con cookie vieja: %d %v", rec.Code, cs)
+	}
+}

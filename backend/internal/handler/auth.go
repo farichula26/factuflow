@@ -18,7 +18,8 @@ import (
 
 const (
 	cookieSesion   = "ff_session"
-	duracionSesion = 12 * time.Hour
+	duracionSesion = 12 * time.Hour // sin uso; cada petición la renueva (ver auth)
+	renovarSesion  = 5 * time.Minute // como mucho una renovación cada 5 min
 	maxFallos      = 5
 	ventanaFallos  = 15 * time.Minute
 )
@@ -37,27 +38,33 @@ func (s *Server) mac(payload string) []byte {
 	return m.Sum(nil)
 }
 
-// verificar devuelve el usuario de una cookie íntegra, vigente y del admin configurado.
-func (s *Server) verificar(v string, now time.Time) (string, bool) {
+// ponerSesion emite la cookie de sesión con vencimiento now+duracionSesion.
+func (s *Server) ponerSesion(w http.ResponseWriter, r *http.Request, now time.Time) {
+	http.SetCookie(w, &http.Cookie{Name: cookieSesion, Value: s.firmar(s.Cfg.AdminUser, now.Add(duracionSesion)), Path: "/",
+		MaxAge: int(duracionSesion / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: secure(r)})
+}
+
+// verificar devuelve el usuario y el vencimiento de una cookie íntegra, vigente y del admin configurado.
+func (s *Server) verificar(v string, now time.Time) (string, time.Time, bool) {
 	p64, m64, ok := strings.Cut(v, ".")
 	if !ok {
-		return "", false
+		return "", time.Time{}, false
 	}
 	payload, err1 := b64.DecodeString(p64)
 	mac, err2 := b64.DecodeString(m64)
 	if err1 != nil || err2 != nil || !hmac.Equal(mac, s.mac(string(payload))) {
-		return "", false
+		return "", time.Time{}, false
 	}
 	i := strings.LastIndexByte(string(payload), '|')
 	if i < 0 {
-		return "", false
+		return "", time.Time{}, false
 	}
 	user := string(payload[:i])
 	exp, err := strconv.ParseInt(string(payload[i+1:]), 10, 64)
 	if err != nil || now.Unix() >= exp || user != s.Cfg.AdminUser {
-		return "", false
+		return "", time.Time{}, false
 	}
-	return user, true
+	return user, time.Unix(exp, 0), true
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {
@@ -72,9 +79,14 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "no autenticado"})
 			return
 		}
-		if _, ok := s.verificar(ck.Value, time.Now()); !ok {
+		now := time.Now()
+		_, exp, ok := s.verificar(ck.Value, now)
+		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "no autenticado"})
 			return
+		}
+		if exp.Sub(now) < duracionSesion-renovarSesion { // vence por inactividad, no por antigüedad del login
+			s.ponerSesion(w, r, now)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -127,12 +139,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return // el intento reservado queda contado como fallo
 	}
 	s.throttle.exito(ip)
-	http.SetCookie(w, &http.Cookie{Name: cookieSesion, Value: s.firmar(s.Cfg.AdminUser, now.Add(duracionSesion)), Path: "/",
-		MaxAge: int(duracionSesion / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: secure(r)})
+	s.ponerSesion(w, r, now)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Del("Set-Cookie") // descarta la renovación que auth pudo añadir
 	http.SetCookie(w, &http.Cookie{Name: cookieSesion, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: secure(r)})
 	w.WriteHeader(http.StatusNoContent)
 }
