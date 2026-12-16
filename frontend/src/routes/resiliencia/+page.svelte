@@ -365,14 +365,19 @@
 							</td>
 							<td class="px-4 py-2.5 text-[var(--ink-muted)]">{s.motivo_bloqueo || '—'}</td>
 							<td class="px-4 py-2.5 text-right">
-								<button
-									type="button"
-									class="btn-secondary px-3 py-1 text-xs"
-									disabled={busyId === s.id}
-									onclick={() => reconciliar(s.id)}
-								>
-									{busyId === s.id ? 'Reconciliando...' : 'Reconciliar con APISUNAT'}
-								</button>
+								<!-- Solo las bloqueadas: en una activa el número ya coincide con APISUNAT. -->
+								{#if s.bloqueada}
+									<button
+										type="button"
+										class="btn-secondary px-3 py-1 text-xs"
+										disabled={busyId === s.id}
+										onclick={() => reconciliar(s.id)}
+									>
+										{busyId === s.id ? 'Reconciliando...' : 'Reconciliar con APISUNAT'}
+									</button>
+								{:else}
+									<span class="text-[var(--ink-muted)]">—</span>
+								{/if}
 							</td>
 						</tr>
 					{/each}

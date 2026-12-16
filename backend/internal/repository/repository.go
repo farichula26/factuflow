@@ -53,6 +53,7 @@ type Cambios struct {
 	ArchivosEstado, DigestValue        *string
 	Notas, Faults                      []byte
 	PrimerPollAt                       *time.Time
+	FileName                           *string // solo bajas: el RA/RC que arma APISUNAT
 }
 
 // inTx ejecuta fn en una tx; rollback ante cualquier error.

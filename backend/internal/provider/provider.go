@@ -14,6 +14,7 @@ const (
 	Aceptado  Status = "ACEPTADO"
 	Rechazado Status = "RECHAZADO"
 	Excepcion Status = "EXCEPCION"
+	Baja      Status = "BAJA" // getById del documento original tras una comunicación de baja aceptada
 )
 
 type Documento struct {
@@ -30,6 +31,9 @@ type InvoicingProvider interface {
 	FindBySerieNumero(ctx context.Context, tipo, serie string, numero int) (*Documento, error) // nil si no existe
 	PDF(ctx context.Context, documentID, formato, fileName string) (io.ReadCloser, error)
 	LastNumber(ctx context.Context, tipo, serie string) (int, error)
+	// Void pide la baja (voidBill) de un documento aceptado; devuelve el documentId de la comunicación (RA/RC),
+	// que se sondea con Get como cualquier documento.
+	Void(ctx context.Context, documentID, reason string) (string, error)
 }
 
 // RejectedError: el proveedor respondió 400 ERROR; no es reintentable.

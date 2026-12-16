@@ -47,6 +47,18 @@
 
 	const cpe = $derived(data?.comprobante);
 	const simbolo = $derived(cpe?.moneda === 'USD' ? 'US$' : 'S/');
+	// Filas de la Etapa 4 que solo aparecen cuando tienen importe.
+	const extras = $derived(
+		[
+			['Op. exportación', cpe?.totales?.exportacion],
+			['Op. IVAP', cpe?.totales?.base_ivap],
+			['Op. gratuitas', cpe?.totales?.gratuita],
+			['Anticipos', cpe?.totales?.anticipos ? `-${cpe.totales.anticipos}` : undefined],
+			['ISC', cpe?.totales?.isc],
+			['IVAP', cpe?.totales?.ivap],
+			['ICBPER', cpe?.totales?.icbper]
+		].filter(([, v]) => v && Number(String(v).replace('-', '')) !== 0) as [string, string][]
+	);
 
 	function fecha(iso: string): string {
 		const [y, m, d] = iso.split('-');
@@ -96,7 +108,7 @@
 	{:else if !data || !cpe}
 		<p class="aviso no-print">Preparando el comprobante…</p>
 	{:else if formato === 'ticket80mm'}
-		<article class="ticket" aria-label={`Ticket ${data.numero}`}>
+		<article class="ticket" class:anulado={cpe.baja?.estado === 'ACEPTADO'} aria-label={`Ticket ${data.numero}`}>
 			<header class="centro">
 				<p class="fuerte">{data.emisor.razon_social}</p>
 				<p>RUC {data.emisor.ruc}</p>
@@ -145,11 +157,17 @@
 					{#if distintoDeCero(cpe.totales?.inafecta)}
 						<tr><td>OP. INAFECTA</td><td class="der">{cpe.totales?.inafecta}</td></tr>
 					{/if}
+					{#each extras as [label, v] (label)}
+						<tr><td>{label.toUpperCase()}</td><td class="der">{v}</td></tr>
+					{/each}
 					<tr><td>IGV</td><td class="der">{cpe.totales?.igv}</td></tr>
 					<tr class="fuerte"><td>TOTAL {simbolo}</td><td class="der">{cpe.totales?.total}</td></tr>
 				</tbody>
 			</table>
 			<p>SON: {data.monto_letras}</p>
+			{#each data.leyendas ?? [] as l (l)}
+				<p class="chico">{l}</p>
+			{/each}
 			<p>Forma de pago: {cpe.forma_pago ?? 'Contado'}</p>
 			{#if cpe.forma_pago === 'Credito' && cpe.cuotas && cpe.cuotas.length > 0}
 				<p class="chico">Neto pendiente: {simbolo} {cpe.totales?.neto_pendiente}</p>
@@ -180,7 +198,7 @@
 			{/if}
 		</article>
 	{:else}
-		<article class="a4" aria-label={`Comprobante ${data.numero}`}>
+		<article class="a4" class:anulado={cpe.baja?.estado === 'ACEPTADO'} aria-label={`Comprobante ${data.numero}`}>
 			<header class="a4-cabecera">
 				<div>
 					<p class="a4-emisor">{data.emisor.razon_social}</p>
@@ -236,6 +254,9 @@
 					<QR texto={data.qr_texto} size="28mm" />
 					<div>
 						<p class="a4-letras">Son: {data.monto_letras}</p>
+						{#each data.leyendas ?? [] as l (l)}
+							<p>{l}</p>
+						{/each}
 						{#if data.digest_value}
 							<p class="num">Resumen / Hash: {data.digest_value}</p>
 						{/if}
@@ -287,6 +308,9 @@
 						{#if distintoDeCero(cpe.totales?.inafecta)}
 							<tr><th>Op. inafecta</th><td class="num">{cpe.totales?.inafecta}</td></tr>
 						{/if}
+						{#each extras as [label, v] (label)}
+							<tr><th>{label}</th><td class="num">{v}</td></tr>
+						{/each}
 						<tr><th>IGV</th><td class="num">{cpe.totales?.igv}</td></tr>
 						<tr class="a4-total"><th>Total {simbolo}</th><td class="num">{cpe.totales?.total}</td></tr>
 						{#if distintoDeCero(cpe.totales?.percepcion)}
@@ -347,6 +371,26 @@
 	}
 
 	/* Ticket térmico: 72 mm imprimibles en papel de 80 mm, solo negro. */
+	/* Sello de la baja aceptada: el documento sigue siendo legible debajo. */
+	.anulado {
+		position: relative;
+	}
+	.anulado::after {
+		content: 'ANULADO';
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		transform: rotate(-30deg);
+		color: rgba(185, 28, 28, 0.28);
+		font-size: 22mm;
+		font-weight: 800;
+		letter-spacing: 0.08em;
+		pointer-events: none;
+	}
+	.ticket.anulado::after {
+		font-size: 12mm;
+	}
 	.ticket {
 		width: 72mm;
 		margin: 0 auto;

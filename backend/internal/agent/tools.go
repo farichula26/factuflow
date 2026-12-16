@@ -81,6 +81,8 @@ type cpeItemDTO struct {
 	ValorUnitario string `json:"valor_unitario"`
 	Descuento     string `json:"descuento"`
 	Afectacion    string `json:"afectacion"`
+	ICBPER        bool   `json:"icbper,omitempty"`
+	CodigoSUNAT   string `json:"codigo_sunat,omitempty"`
 }
 
 type cpeCuotaDTO struct {
@@ -181,6 +183,8 @@ func buildCPERequestDTO(c domain.Comprobante) cpeRequestDTO {
 			ValorUnitario: it.ValorUnitario.String(),
 			Descuento:     it.Descuento.StringFixed(2),
 			Afectacion:    string(it.Afectacion),
+			ICBPER:        it.ICBPER,
+			CodigoSUNAT:   it.CodigoSUNAT,
 		})
 	}
 	for _, q := range c.Cuotas {
@@ -354,7 +358,9 @@ type borradorItemInput struct {
 	Cantidad      string `json:"cantidad" jsonschema:"description=Cantidad positiva (hasta 3 decimales),required"`
 	ValorUnitario string `json:"valor_unitario" jsonschema:"description=Valor unitario SIN IGV (hasta 6 decimales),required"`
 	Descuento     string `json:"descuento,omitempty" jsonschema:"description=Descuento de la línea en moneda del CPE"`
-	Afectacion    string `json:"afectacion,omitempty" jsonschema:"description=10 Gravado (default), 20 Exonerado, 30 Inafecto"`
+	Afectacion    string `json:"afectacion,omitempty" jsonschema:"description=Catálogo 07: 10 Gravado (default), 20 Exonerado, 30 Inafecto, 17 IVAP, 40 Exportación; 11-16, 21, 31-36 transferencias gratuitas o bonificaciones (15)"`
+	ICBPER        bool   `json:"icbper,omitempty" jsonschema:"description=true si es una bolsa plástica sujeta al impuesto ICBPER (S/ 0.50 por unidad NIU)"`
+	CodigoSUNAT   string `json:"codigo_sunat,omitempty" jsonschema:"description=Código de producto SUNAT (UNSPSC) de 8 dígitos; obligatorio en exportaciones"`
 }
 
 type borradorCuotaInput struct {
@@ -614,6 +620,8 @@ func buildTools(deps Deps) ([]tool.BaseTool, error) {
 						ValorUnitario: vu,
 						Descuento:     desc,
 						Afectacion:    domain.Afectacion(afec),
+						ICBPER:        it.ICBPER,
+						CodigoSUNAT:   strings.TrimSpace(it.CodigoSUNAT),
 					})
 				}
 				for i, q := range in.Cuotas {
@@ -894,6 +902,8 @@ func buildTools(deps Deps) ([]tool.BaseTool, error) {
 							ValorUnitario: vu,
 							Descuento:     desc,
 							Afectacion:    domain.Afectacion(afec),
+							ICBPER:        it.ICBPER,
+							CodigoSUNAT:   strings.TrimSpace(it.CodigoSUNAT),
 						})
 					}
 				}

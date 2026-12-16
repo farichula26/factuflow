@@ -155,6 +155,12 @@ export const api = {
 			}
 		),
 
+	anularCPE: (id: string, motivo: string) =>
+		apiFetch<{ id: string; file_name: string; estado_baja: string }>(`/api/cpe/${id}/anular`, {
+			method: 'POST',
+			body: JSON.stringify({ motivo })
+		}),
+
 	reenviarCPE: (id: string) =>
 		apiFetch<{ id: string; estado: string }>(`/api/cpe/${id}/reenviar`, {
 			method: 'POST',

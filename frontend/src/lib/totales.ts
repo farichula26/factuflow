@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js';
-import { plazoMaximoDias, validarRUC } from './catalogos';
+import { esGratuita, FACTOR_ISC_PRECIO_PUBLICO, gratuitaGravada, plazoMaximoDias, TASA_ICBPER, TASA_IVAP, validarRUC } from './catalogos';
 import { fechaLima } from './fechas';
 import type { CPERequest, CuotaDTO, ItemDTO, LineaDTO, TotalesDTO } from './types';
 
@@ -36,6 +36,10 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 	const errores: string[] = [];
 	const tasaIGV = dec(tasaIGVStr, '0.18');
 	const esNota = req.tipo === '07' || req.tipo === '08';
+	const motivo = req.referencia?.motivo_codigo ?? '';
+	const nc13 = req.tipo === '07' && motivo === '13';
+	const exportacion = req.items.length > 0 && req.items.every((i) => i.afectacion === '40');
+	const anticipos = req.anticipos ?? [];
 
 	if (!req.serie || req.serie.length !== 4) {
 		errores.push('La serie debe tener 4 caracteres.');
@@ -48,7 +52,7 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 		}
 	}
 
-	if (req.tipo === '01' && req.cliente.tipo_doc !== '6') {
+	if (req.tipo === '01' && req.cliente.tipo_doc !== '6' && !exportacion) {
 		errores.push('La factura requiere cliente con RUC (tipo doc. 6).');
 	}
 	if (req.cliente.tipo_doc === '6' && !validarRUC(req.cliente.num_doc.trim())) {
@@ -78,7 +82,7 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 	if (esNota) {
 		if (!req.referencia || !req.referencia.serie || req.referencia.correlativo <= 0) {
 			errores.push('La nota requiere indicar serie y correlativo del comprobante modificado.');
-		} else if (req.referencia.tipo === '01' && req.cliente.tipo_doc !== '6') {
+		} else if (req.referencia.tipo === '01' && req.cliente.tipo_doc !== '6' && !exportacion) {
 			errores.push('La nota sobre factura requiere cliente con RUC.');
 		}
 		if (!req.referencia?.motivo_codigo) {
@@ -104,8 +108,37 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 	if (req.percepcion && req.moneda !== 'PEN') {
 		errores.push('La percepción solo se soporta en PEN.');
 	}
-	if (req.retencion && req.moneda !== 'PEN') {
-		errores.push('La retención solo se soporta en PEN.');
+	if (req.percepcion && req.forma_pago !== 'Contado') {
+		errores.push('La percepción solo se admite al contado (regla SUNAT 3330).');
+	}
+	if ((motivo === '11') && esNota && !exportacion) {
+		errores.push('El motivo 11 exige que todos los ítems sean de exportación (40).');
+	}
+	if (req.tipo === '07' && motivo === '12' && !req.items.every((i) => i.afectacion === '17')) {
+		errores.push('El motivo 12 exige que todos los ítems sean IVAP (17).');
+	}
+	if (nc13) {
+		if (req.referencia?.tipo !== '01') errores.push('La nota de crédito 13 solo procede sobre una factura.');
+		if (req.forma_pago !== 'Credito') errores.push('La nota de crédito 13 informa el nuevo cronograma: pago a crédito.');
+	}
+	if (req.items.some((i) => i.afectacion === '40') && !exportacion) {
+		errores.push('En una exportación todos los ítems van con afectación 40.');
+	}
+	if (exportacion && req.tipo === '03') errores.push('La boleta no admite exportación.');
+	if (exportacion && (req.detraccion || req.retencion || req.percepcion)) {
+		errores.push('La exportación no admite detracción, retención ni percepción.');
+	}
+	if (req.items.some((i) => i.afectacion === '17') && !req.items.every((i) => i.afectacion === '17')) {
+		errores.push('Con IVAP todos los ítems van con afectación 17.');
+	}
+	if (anticipos.length > 0) {
+		if (req.tipo !== '01' && req.tipo !== '03') errores.push('Los anticipos solo se deducen en facturas o boletas.');
+		anticipos.forEach((a, idx) => {
+			const v = dec(a.valor, '0');
+			if (a.tipo !== (req.tipo === '03' ? '03' : '02')) errores.push(`Anticipo ${idx + 1}: tipo de documento incorrecto.`);
+			if (!a.serie.trim() || a.correlativo <= 0) errores.push(`Anticipo ${idx + 1}: indique serie y correlativo.`);
+			if (!v.isFinite() || v.lte(0)) errores.push(`Anticipo ${idx + 1}: el valor debe ser mayor a 0.`);
+		});
 	}
 
 	const tc = req.moneda === 'USD' ? dec(req.tipo_cambio, '0') : new D(1);
@@ -121,6 +154,13 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 	let exonerada = new D(0);
 	let inafecta = new D(0);
 	let igvLineas = new D(0);
+	let exportacionBase = new D(0);
+	let baseIVAP = new D(0);
+	let ivap = new D(0);
+	let gratuita = new D(0);
+	let igvGratuita = new D(0);
+	let isc = new D(0);
+	let icbper = new D(0);
 	const lineas: LineaDTO[] = [];
 
 	req.items.forEach((it: ItemDTO, idx: number) => {
@@ -130,6 +170,17 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 		const desc = dec(it.descuento, '0');
 
 		if (!it.descripcion.trim()) errores.push(`Ítem ${n}: ingrese una descripción.`);
+		if (it.codigo_sunat && !/^\d{8}$/.test(it.codigo_sunat)) errores.push(`Ítem ${n}: el código SUNAT tiene 8 dígitos.`);
+		if (it.afectacion === '40' && !it.codigo_sunat) errores.push(`Ítem ${n}: la exportación requiere código SUNAT.`);
+		if (esGratuita(it.afectacion) && desc.gt(0)) errores.push(`Ítem ${n}: las gratuitas no admiten descuento.`);
+		if (it.icbper) {
+			if (it.afectacion !== '10' && it.afectacion !== '20' && it.afectacion !== '30') {
+				errores.push(`Ítem ${n}: ICBPER solo en ítems onerosos nacionales.`);
+			}
+			if (it.unidad !== 'NIU' || !cant.isInteger()) errores.push(`Ítem ${n}: ICBPER requiere unidad NIU y cantidad entera.`);
+			if (req.moneda !== 'PEN') errores.push(`Ítem ${n}: ICBPER solo se soporta en PEN.`);
+		}
+		if (it.isc && it.afectacion !== '10') errores.push(`Ítem ${n}: el ISC solo aplica a ítems gravados (10).`);
 		if (!cant.isFinite() || cant.lte(0)) errores.push(`Ítem ${n}: cantidad debe ser mayor a 0.`);
 		if (!vu.isFinite() || vu.lt(0)) errores.push(`Ítem ${n}: valor unitario inválido.`);
 		if (!desc.isFinite() || desc.lt(0)) errores.push(`Ítem ${n}: descuento inválido.`);
@@ -143,27 +194,61 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 			errores.push(`Ítem ${n}: el descuento excede el valor del ítem.`);
 		}
 		const valorVenta = bruto.sub(safeDesc).toDecimalPlaces(2);
-		if (valorVenta.lte(0)) {
+		if (nc13) {
+			if (!safeVu.isZero()) errores.push(`Ítem ${n}: la nota de crédito 13 va con valor unitario 0.`);
+		} else if (valorVenta.lte(0)) {
 			errores.push(`Ítem ${n}: el valor de venta debe ser mayor a 0.`);
 		}
+		// ISC (Catálogo 08): 01 al valor, 02 monto fijo por unidad, 03 sobre el precio al público × 0.847.
+		let iscLinea = new D(0);
+		if (it.isc) {
+			const tasa = dec(it.isc.tasa, '0').div(100);
+			if (it.isc.sistema === '02') iscLinea = safeCant.mul(dec(it.isc.monto_fijo, '0')).toDecimalPlaces(2);
+			else if (it.isc.sistema === '03') {
+				const base = safeCant.mul(dec(it.isc.precio_publico, '0')).mul(FACTOR_ISC_PRECIO_PUBLICO).toDecimalPlaces(2);
+				iscLinea = base.mul(tasa).toDecimalPlaces(2);
+			} else iscLinea = valorVenta.mul(tasa).toDecimalPlaces(2);
+			if (!iscLinea.isFinite()) iscLinea = new D(0);
+			isc = isc.add(iscLinea);
+		}
 		let igvLinea = new D(0);
-		if (it.afectacion === '10') {
-			igvLinea = valorVenta.mul(tasaIGV).toDecimalPlaces(2);
+		const af = it.afectacion;
+		if (af === '10') {
+			igvLinea = valorVenta.add(iscLinea).mul(tasaIGV).toDecimalPlaces(2);
 			gravada = gravada.add(valorVenta);
 			igvLineas = igvLineas.add(igvLinea);
-		} else if (it.afectacion === '20') {
+		} else if (af === '17') {
+			igvLinea = valorVenta.mul(TASA_IVAP).toDecimalPlaces(2);
+			baseIVAP = baseIVAP.add(valorVenta);
+			ivap = ivap.add(igvLinea);
+		} else if (af === '20') {
 			exonerada = exonerada.add(valorVenta);
-		} else {
+		} else if (af === '30') {
 			inafecta = inafecta.add(valorVenta);
+		} else if (af === '40') {
+			exportacionBase = exportacionBase.add(valorVenta);
+		} else if (esGratuita(af)) {
+			if (gratuitaGravada(af)) igvLinea = valorVenta.mul(tasaIGV).toDecimalPlaces(2);
+			gratuita = gratuita.add(valorVenta);
+			igvGratuita = igvGratuita.add(igvLinea);
 		}
-		const totalLinea = valorVenta.add(igvLinea);
-		const precioUnit = totalLinea.div(safeCant).toDecimalPlaces(10);
+		const icbperLinea = it.icbper ? safeCant.mul(TASA_ICBPER).toDecimalPlaces(2) : new D(0);
+		icbper = icbper.add(icbperLinea);
+		let totalLinea = new D(0);
+		let precioUnit = safeVu; // gratuitas: valor referencial, no se cobra
+		if (!esGratuita(af)) {
+			const conTributos = valorVenta.add(iscLinea).add(igvLinea);
+			totalLinea = conTributos.add(icbperLinea);
+			precioUnit = conTributos.div(safeCant).toDecimalPlaces(10);
+		}
 		const precioUnitStr = precioUnit.eq(precioUnit.toDecimalPlaces(2))
 			? precioUnit.toFixed(2)
 			: precioUnit.toString();
 		lineas.push({
 			valor_venta: valorVenta.toFixed(2),
 			igv: igvLinea.toFixed(2),
+			isc: iscLinea.toFixed(2),
+			icbper: icbperLinea.toFixed(2),
 			precio_unitario: precioUnitStr,
 			total: totalLinea.toFixed(2)
 		});
@@ -174,16 +259,45 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 		errores.push('El descuento global no puede ser negativo.');
 		dg = new D(0);
 	} else if (dg.gt(0)) {
-		if (gravada.lte(0)) {
+		const baseDesc = gravada.add(baseIVAP);
+		if (baseDesc.lte(0)) {
 			errores.push('El descuento global requiere operaciones gravadas.');
-		} else if (dg.gt(gravada)) {
-			errores.push(`El descuento global (${dg.toFixed(2)}) excede la base gravada (${gravada.toFixed(2)}).`);
+		} else if (dg.gt(baseDesc)) {
+			errores.push(`El descuento global (${dg.toFixed(2)}) excede la base gravada (${baseDesc.toFixed(2)}).`);
 		}
 	}
 
-	const igv = dg.gt(0) ? Decimal.max(gravada.sub(dg), 0).mul(tasaIGV).toDecimalPlaces(2) : igvLineas;
-	const total = gravada.sub(dg).add(exonerada).add(inafecta).add(igv);
-	if (total.lte(0) && req.items.length > 0) {
+	// Anticipos: se restan de su base; los gravados llevan su IGV dentro del total anticipado.
+	const ant: Record<string, Decimal> = { '10': new D(0), '20': new D(0), '30': new D(0) };
+	let anticiposTotal = new D(0);
+	for (const a of anticipos) {
+		const v = dec(a.valor, '0');
+		if (!v.isFinite() || !(a.afectacion in ant)) continue;
+		ant[a.afectacion] = ant[a.afectacion].add(v);
+		anticiposTotal = anticiposTotal.add(v);
+		if (a.afectacion === '10') anticiposTotal = anticiposTotal.add(v.mul(tasaIGV).toDecimalPlaces(2));
+	}
+	const dgGravada = baseIVAP.gt(0) ? new D(0) : dg;
+	const bases: [string, string, Decimal][] = [
+		['10', 'gravada', gravada.sub(dgGravada)],
+		['20', 'exonerada', exonerada],
+		['30', 'inafecta', inafecta]
+	];
+	for (const [af, nombre, base] of bases) {
+		if (ant[af].gt(base)) {
+			errores.push(`Los anticipos de base ${nombre} (${ant[af].toFixed(2)}) exceden esa base (${base.toFixed(2)}).`);
+		}
+	}
+	let igv = igvLineas;
+	if (dg.gt(0) || ant['10'].gt(0)) {
+		if (baseIVAP.gt(0)) ivap = Decimal.max(baseIVAP.sub(dg), 0).mul(TASA_IVAP).toDecimalPlaces(2);
+		else igv = Decimal.max(gravada.add(isc).sub(dg).sub(ant['10']), 0).mul(tasaIGV).toDecimalPlaces(2);
+	}
+	const total = gravada.add(baseIVAP).sub(dg).sub(ant['10'])
+		.add(exonerada).sub(ant['20']).add(inafecta).sub(ant['30']).add(exportacionBase)
+		.add(isc).add(igv).add(ivap).add(icbper);
+	const todoGratuito = req.items.length > 0 && req.items.every((i) => esGratuita(i.afectacion));
+	if (total.lte(0) && req.items.length > 0 && !nc13 && !todoGratuito) {
 		errores.push('El total del comprobante debe ser mayor a 0.');
 	}
 
@@ -199,6 +313,7 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 	let percepcion = new D(0);
 	let totalConPercepcion = total;
 	let netoPendiente = total;
+	if (nc13) netoPendiente = (req.cuotas ?? []).reduce((s, q) => s.add(dec(q.monto, '0')), new D(0));
 
 	if (req.detraccion) {
 		if (!totalPEN.gt(UMBRAL_PEN)) {
@@ -279,6 +394,14 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = f
 			percepcion: percepcion.toFixed(2),
 			total_con_percepcion: totalConPercepcion.toFixed(2),
 			neto_pendiente: netoPendiente.toFixed(2),
+			gratuita: gratuita.toFixed(2),
+			igv_gratuita: igvGratuita.toFixed(2),
+			exportacion: exportacionBase.toFixed(2),
+			base_ivap: baseIVAP.toFixed(2),
+			ivap: ivap.toFixed(2),
+			isc: isc.toFixed(2),
+			icbper: icbper.toFixed(2),
+			anticipos: anticiposTotal.toFixed(2),
 			lineas
 		},
 		errores,

@@ -26,6 +26,16 @@ func facturaValida() Comprobante {
 	}
 }
 
+// exportar convierte la factura de prueba en una exportación a un cliente no domiciliado.
+func exportar(c *Comprobante) {
+	c.Cliente = Cliente{TipoDoc: "0", NumDoc: "-", Nombre: "FOREIGN CUSTOMER INC"}
+	c.Items[0].Afectacion, c.Items[0].CodigoSUNAT = AfectacionExportacion, "50192101"
+}
+
+func anticipo(tipo string) Anticipo {
+	return Anticipo{Tipo: tipo, Serie: "F001", Correlativo: 9, Valor: decimal.NewFromInt(50), Afectacion: AfectacionGravado}
+}
+
 func TestValidarEstructura(t *testing.T) {
 	cuota := []Cuota{{Numero: 1, Monto: decimal.NewFromInt(100), Vencimiento: time.Now()}}
 	ncF := func(c *Comprobante) {
@@ -77,11 +87,53 @@ func TestValidarEstructura(t *testing.T) {
 		{"credito con cuotas", func(c *Comprobante) { c.FormaPago = "Credito"; c.Cuotas = cuota }, false, ""},
 		{"cantidad cero", func(c *Comprobante) { c.Items[0].Cantidad = decimal.Zero }, true, ""},
 		{"sin items", func(c *Comprobante) { c.Items = nil }, true, ""},
-		{"NC motivo 11 sin soporte", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "11" }, true, "aún no soportado"},
-		{"NC motivo 12 sin soporte", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "12" }, true, "aún no soportado"},
-		{"NC motivo 13 sin soporte", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "13" }, true, "motivo 13 aún no soportado"},
 		{"NC motivo 10 valido", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "10" }, false, ""},
-		{"ND motivo 11 sin soporte", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "11" }, true, "aún no soportado"},
+		{"NC motivo 11 sin exportacion", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "11" }, true, "exportación (40)"},
+		{"NC motivo 11 exportacion", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "11"; exportar(c) }, false, ""},
+		{"NC motivo 12 sin IVAP", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "12" }, true, "IVAP (17)"},
+		{"NC motivo 12 IVAP", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "12"; c.Items[0].Afectacion = AfectacionIVAP }, false, ""},
+		{"NC motivo 13 al contado", func(c *Comprobante) { ncF(c); c.Referencia.MotivoCodigo = "13" }, true, "3257"},
+		{"NC motivo 13 sobre boleta", func(c *Comprobante) {
+			ncF(c)
+			c.Serie, c.Referencia.MotivoCodigo, c.Referencia.Tipo, c.Referencia.Serie = "BC01", "13", TipoBoleta, "B001"
+			c.FormaPago, c.Cuotas = "Credito", cuota
+		}, true, "3259"},
+		{"NC motivo 13 valida", func(c *Comprobante) {
+			ncF(c)
+			c.Referencia.MotivoCodigo = "13"
+			c.FormaPago, c.Cuotas = "Credito", cuota
+		}, false, ""},
+		{"ND motivo 11 sin exportacion", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "11" }, true, "exportación (40)"},
+		{"exportacion mezclada", func(c *Comprobante) { exportar(c); c.Items = append(c.Items, facturaValida().Items[0]) }, true, "2642"},
+		{"exportacion sin codigo SUNAT", func(c *Comprobante) { exportar(c); c.Items[0].CodigoSUNAT = "" }, true, "3001"},
+		{"exportacion cliente extranjero", exportar, false, ""},
+		{"exportacion en boleta", func(c *Comprobante) { exportar(c); c.Tipo, c.Serie = TipoBoleta, "B001" }, true, "factura"},
+		{"exportacion con retencion", func(c *Comprobante) { exportar(c); c.Retencion = &Retencion{Porcentaje: decimal.NewFromInt(3)} }, true, "no admite"},
+		{"codigo SUNAT corto", func(c *Comprobante) { c.Items[0].CodigoSUNAT = "1234" }, true, "8 dígitos"},
+		{"IVAP mezclado", func(c *Comprobante) {
+			c.Items = append(c.Items, facturaValida().Items[0])
+			c.Items[0].Afectacion = AfectacionIVAP
+		}, true, "2644"},
+		{"gratuita con descuento", func(c *Comprobante) {
+			c.Items[0].Afectacion, c.Items[0].Descuento = "15", decimal.NewFromInt(1)
+		}, true, "gratuitas no admiten descuento"},
+		{"icbper valido", func(c *Comprobante) { c.Items[0].ICBPER = true }, false, ""},
+		{"icbper fraccional", func(c *Comprobante) { c.Items[0].ICBPER, c.Items[0].Cantidad = true, decimal.RequireFromString("1.5") }, true, "cantidad entera"},
+		{"icbper gratuito", func(c *Comprobante) { c.Items[0].ICBPER, c.Items[0].Afectacion = true, "15" }, true, "onerosos"},
+		{"icbper en USD", func(c *Comprobante) { c.Items[0].ICBPER, c.Moneda, c.TipoCambio = true, "USD", decimal.NewFromInt(4) }, true, "solo se soporta en PEN"},
+		{"isc sistema invalido", func(c *Comprobante) { c.Items[0].ISC = &ISC{Sistema: "09"} }, true, "sistema de cálculo"},
+		{"isc en exonerado", func(c *Comprobante) {
+			c.Items[0].Afectacion, c.Items[0].ISC = AfectacionExonerado, &ISC{Sistema: "01", Tasa: decimal.NewFromInt(10)}
+		}, true, "gravados (10)"},
+		{"isc monto fijo sin monto", func(c *Comprobante) { c.Items[0].ISC = &ISC{Sistema: "02"} }, true, "monto por unidad"},
+		{"isc precio publico sin precio", func(c *Comprobante) { c.Items[0].ISC = &ISC{Sistema: "03", Tasa: decimal.NewFromInt(10)} }, true, "precio de venta al público"},
+		{"isc valido", func(c *Comprobante) { c.Items[0].ISC = &ISC{Sistema: "01", Tasa: decimal.NewFromInt(10)} }, false, ""},
+		{"anticipo en nota", func(c *Comprobante) { ncF(c); c.Anticipos = []Anticipo{anticipo("02")} }, true, "factura o boleta"},
+		{"anticipo tipo boleta en factura", func(c *Comprobante) { c.Anticipos = []Anticipo{anticipo("03")} }, true, "debe ser 02"},
+		{"anticipo valido", func(c *Comprobante) { c.Anticipos = []Anticipo{anticipo("02")} }, false, ""},
+		{"percepcion al credito", func(c *Comprobante) {
+			c.Percepcion, c.FormaPago, c.Cuotas = &Percepcion{Codigo: "51", Porcentaje: decimal.NewFromInt(2)}, "Credito", cuota
+		}, true, "3330"},
 		{"ND motivo 03 valido", func(c *Comprobante) { ncF(c); c.Tipo = TipoNotaDebito; c.Referencia.MotivoCodigo = "03" }, false, ""},
 		{"detraccion valida", func(c *Comprobante) {
 			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
@@ -121,7 +173,7 @@ func TestValidarEstructura(t *testing.T) {
 		{"retencion porcentaje cero", func(c *Comprobante) { c.Retencion = &Retencion{} }, true, "porcentaje de retención"},
 		{"retencion en USD", func(c *Comprobante) {
 			c.Moneda, c.TipoCambio, c.Retencion = "USD", decimal.NewFromInt(4), &Retencion{Porcentaje: decimal.NewFromInt(3)}
-		}, true, "retención solo se soporta en PEN"},
+		}, false, ""},
 		{"NC con detraccion", func(c *Comprobante) {
 			ncF(c)
 			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
@@ -237,5 +289,30 @@ func TestValidarPlazoEmision(t *testing.T) {
 	f8d := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
 	if err := ValidarPlazoEmision(TipoBoleta, f8d, hoy); !errors.Is(err, ErrValidacion) {
 		t.Fatalf("boleta a 8 días debe fallar, got %v", err)
+	}
+}
+
+func TestValidarAnulacion(t *testing.T) {
+	hoy := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	ok := Comprobante{Estado: EstadoAceptado, ProviderDocumentID: "doc", FechaEmision: hoy.AddDate(0, 0, -7)}
+	tests := []struct {
+		name   string
+		c      func(Comprobante) Comprobante
+		motivo string
+		err    string
+	}{
+		{"ok_en_el_dia_7", func(c Comprobante) Comprobante { return c }, "Error en el precio", ""},
+		{"fuera_de_plazo", func(c Comprobante) Comprobante { c.FechaEmision = hoy.AddDate(0, 0, -8); return c }, "Error en el precio", "7 días"},
+		{"no_aceptado", func(c Comprobante) Comprobante { c.Estado = EstadoError; return c }, "Error en el precio", "ACEPTADO"},
+		{"motivo_corto", func(c Comprobante) Comprobante { return c }, " ab ", "entre 3 y 100"},
+		{"motivo_largo", func(c Comprobante) Comprobante { return c }, strings.Repeat("x", 101), "entre 3 y 100"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidarAnulacion(tc.c(ok), tc.motivo, hoy)
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Fatalf("err = %v, want %q", err, tc.err)
+			}
+		})
 	}
 }

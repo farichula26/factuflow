@@ -161,6 +161,21 @@ func (c *Client) Send(ctx context.Context, fileName string, body []byte, email s
 	return out.DocumentID, nil
 }
 
+// Void pide la comunicación de baja del documento (APISUNAT arma el RA/RC). Devuelve el documentId de la baja,
+// que se consulta con Get como cualquier otro documento.
+func (c *Client) Void(ctx context.Context, documentID, reason string) (string, error) {
+	var out struct {
+		DocumentID string `json:"documentId"`
+	}
+	if err := c.postJSON(ctx, "/personas/v1/voidBill", map[string]any{"documentId": documentID, "reason": reason}, true, &out); err != nil {
+		return "", err
+	}
+	if out.DocumentID == "" {
+		return "", &provider.TransientError{Err: errors.New("respuesta de voidBill sin documentId"), Ambiguo: true}
+	}
+	return out.DocumentID, nil
+}
+
 type docJSON struct {
 	ID         string            `json:"_id"`
 	IDGetAll   string            `json:"id"` // getAll usa "id" (observado en el sandbox)

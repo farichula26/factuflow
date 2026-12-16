@@ -54,6 +54,24 @@ type ItemDTO struct {
 	ValorUnitario decimal.Decimal `json:"valor_unitario"`
 	Descuento     Monto           `json:"descuento"`
 	Afectacion    string          `json:"afectacion"`
+	ICBPER        bool            `json:"icbper,omitempty"`
+	CodigoSUNAT   string          `json:"codigo_sunat,omitempty"`
+	ISC           *ISCDTO         `json:"isc,omitempty"`
+}
+
+type ISCDTO struct {
+	Sistema       string          `json:"sistema"`
+	Tasa          decimal.Decimal `json:"tasa"`
+	MontoFijo     Monto           `json:"monto_fijo"`
+	PrecioPublico Precio          `json:"precio_publico"`
+}
+
+type AnticipoDTO struct {
+	Tipo        string `json:"tipo"`
+	Serie       string `json:"serie"`
+	Correlativo int    `json:"correlativo"`
+	Valor       Monto  `json:"valor"` // sin impuestos
+	Afectacion  string `json:"afectacion"`
 }
 
 type CuotaDTO struct {
@@ -102,11 +120,14 @@ type CPERequest struct {
 	Retencion       *RetencionDTO   `json:"retencion"`
 	Percepcion      *PercepcionDTO  `json:"percepcion"`
 	Referencia      *ReferenciaDTO  `json:"referencia"`
+	Anticipos       []AnticipoDTO   `json:"anticipos"`
 }
 
 type LineaDTO struct {
 	ValorVenta     Monto  `json:"valor_venta"`
-	IGV            Monto  `json:"igv"`
+	IGV            Monto  `json:"igv"` // IGV o IVAP (17); en gratuitas, el referencial
+	ISC            Monto  `json:"isc"`
+	ICBPER         Monto  `json:"icbper"`
 	PrecioUnitario Precio `json:"precio_unitario"`
 	Total          Monto  `json:"total"`
 }
@@ -123,6 +144,14 @@ type TotalesDTO struct {
 	Percepcion         Monto      `json:"percepcion"`
 	TotalConPercepcion Monto      `json:"total_con_percepcion"`
 	NetoPendiente      Monto      `json:"neto_pendiente"`
+	Gratuita           Monto      `json:"gratuita"`
+	IGVGratuita        Monto      `json:"igv_gratuita"`
+	Exportacion        Monto      `json:"exportacion"`
+	BaseIVAP           Monto      `json:"base_ivap"`
+	IVAP               Monto      `json:"ivap"`
+	ISC                Monto      `json:"isc"`
+	ICBPER             Monto      `json:"icbper"`
+	Anticipos          Monto      `json:"anticipos"` // con IGV
 	Lineas             []LineaDTO `json:"lineas"`
 }
 
@@ -161,6 +190,7 @@ type CPEResponse struct {
 	Retencion       *RetencionDTO    `json:"retencion,omitempty"`
 	Percepcion      *PercepcionDTO   `json:"percepcion,omitempty"`
 	Referencia      *ReferenciaDTO   `json:"referencia,omitempty"`
+	Anticipos       []AnticipoDTO    `json:"anticipos,omitempty"`
 	TienePDF        bool             `json:"tiene_pdf"`
 	TieneXML        bool             `json:"tiene_xml"`
 	TieneCDR        bool             `json:"tiene_cdr"`
@@ -173,6 +203,29 @@ type CPEResponse struct {
 	Reprocesos      int              `json:"reprocesos,omitempty"`
 	Origen          string           `json:"origen,omitempty"`
 	Caidas          []caidaDTO       `json:"caidas,omitempty"`
+	EstadoBaja      string           `json:"estado_baja,omitempty"` // listado: estado de la baja, si se pidió
+	Baja            *BajaDTO         `json:"baja,omitempty"`
+}
+
+// BajaDTO es la comunicación de baja (voidBill) del comprobante; el CPE sigue ACEPTADO para SUNAT.
+type BajaDTO struct {
+	Estado       string    `json:"estado"`
+	Motivo       string    `json:"motivo"`
+	FileName     string    `json:"file_name,omitempty"` // RA/RC que armó APISUNAT
+	TieneXML     bool      `json:"tiene_xml"`
+	TieneCDR     bool      `json:"tiene_cdr"`
+	Faults       []string  `json:"faults,omitempty"`
+	Notas        []string  `json:"notas,omitempty"`
+	SolicitadaAt time.Time `json:"solicitada_at"`
+}
+
+func bajaDTO(b *repository.Baja) *BajaDTO {
+	if b == nil {
+		return nil
+	}
+	return &BajaDTO{Estado: string(b.Estado), Motivo: b.Motivo, FileName: b.FileName,
+		TieneXML: b.XMLURL != "" || b.ArchivosEstado == "ARCHIVADO", TieneCDR: b.CDRURL != "",
+		Faults: domain.MensajesSUNAT(b.Faults), Notas: domain.MensajesSUNAT(b.Notas), SolicitadaAt: b.UpdatedAt}
 }
 
 // fecha parsea "YYYY-MM-DD" como medianoche en Lima.
@@ -209,8 +262,16 @@ func (q CPERequest) comprobante(hoy time.Time) (domain.Comprobante, error) {
 		return c, errCampo{"fecha_emision", err.Error()}
 	}
 	for _, it := range q.Items {
-		c.Items = append(c.Items, domain.Item{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad,
-			ValorUnitario: it.ValorUnitario, Descuento: it.Descuento.dec(), Afectacion: domain.Afectacion(it.Afectacion)})
+		i := domain.Item{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad, ValorUnitario: it.ValorUnitario,
+			Descuento: it.Descuento.dec(), Afectacion: domain.Afectacion(it.Afectacion), ICBPER: it.ICBPER, CodigoSUNAT: it.CodigoSUNAT}
+		if x := it.ISC; x != nil {
+			i.ISC = &domain.ISC{Sistema: x.Sistema, Tasa: x.Tasa, MontoFijo: x.MontoFijo.dec(), PrecioPublico: decimal.Decimal(x.PrecioPublico)}
+		}
+		c.Items = append(c.Items, i)
+	}
+	for _, a := range q.Anticipos {
+		c.Anticipos = append(c.Anticipos, domain.Anticipo{Tipo: a.Tipo, Serie: a.Serie, Correlativo: a.Correlativo, Valor: a.Valor.dec(),
+			Afectacion: domain.Afectacion(a.Afectacion)})
 	}
 	for i, cu := range q.Cuotas {
 		v, err := fecha(fmt.Sprintf("cuotas[%d].vencimiento", i), cu.Vencimiento)
@@ -240,9 +301,11 @@ func totalesDTO(t domain.Totales) *TotalesDTO {
 	out := &TotalesDTO{Gravada: Monto(t.Gravada), Exonerada: Monto(t.Exonerada), Inafecta: Monto(t.Inafecta),
 		DescuentoGlobal: Monto(t.DescuentoGlobal), IGV: Monto(t.IGV), Total: Monto(t.Total), Detraccion: Monto(t.Detraccion),
 		Retencion: Monto(t.Retencion), Percepcion: Monto(t.Percepcion), TotalConPercepcion: Monto(t.TotalConPercepcion),
-		NetoPendiente: Monto(t.NetoPendiente), Lineas: []LineaDTO{}}
+		NetoPendiente: Monto(t.NetoPendiente), Gratuita: Monto(t.Gratuita), IGVGratuita: Monto(t.IGVGratuita), Exportacion: Monto(t.Exportacion),
+		BaseIVAP: Monto(t.BaseIVAP), IVAP: Monto(t.IVAP), ISC: Monto(t.ISC), ICBPER: Monto(t.ICBPER), Anticipos: Monto(t.Anticipos), Lineas: []LineaDTO{}}
 	for _, l := range t.Lineas {
-		out.Lineas = append(out.Lineas, LineaDTO{ValorVenta: Monto(l.ValorVenta), IGV: Monto(l.IGV), PrecioUnitario: Precio(l.PrecioUnitario), Total: Monto(l.Total)})
+		out.Lineas = append(out.Lineas, LineaDTO{ValorVenta: Monto(l.ValorVenta), IGV: Monto(l.IGV), ISC: Monto(l.MontoISC), ICBPER: Monto(l.MontoICBPER),
+			PrecioUnitario: Precio(l.PrecioUnitario), Total: Monto(l.Total)})
 	}
 	return out
 }
@@ -267,8 +330,15 @@ func (s *Server) detalle(c domain.Comprobante, t domain.Totales, intentos []repo
 	r.DescuentoGlobal, r.Total, r.FormaPago, r.Totales, r.Intentos = &dg, &total, c.FormaPago, totalesDTO(t), []IntentoDTO{}
 	r.Faults, r.Notas = domain.MensajesSUNAT(c.Faults), domain.MensajesSUNAT(c.Notas)
 	for _, it := range c.Items {
-		r.Items = append(r.Items, ItemDTO{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad,
-			ValorUnitario: it.ValorUnitario, Descuento: Monto(it.Descuento), Afectacion: string(it.Afectacion)})
+		i := ItemDTO{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad, ValorUnitario: it.ValorUnitario,
+			Descuento: Monto(it.Descuento), Afectacion: string(it.Afectacion), ICBPER: it.ICBPER, CodigoSUNAT: it.CodigoSUNAT}
+		if x := it.ISC; x != nil {
+			i.ISC = &ISCDTO{Sistema: x.Sistema, Tasa: x.Tasa, MontoFijo: Monto(x.MontoFijo), PrecioPublico: Precio(x.PrecioPublico)}
+		}
+		r.Items = append(r.Items, i)
+	}
+	for _, a := range c.Anticipos {
+		r.Anticipos = append(r.Anticipos, AnticipoDTO{Tipo: a.Tipo, Serie: a.Serie, Correlativo: a.Correlativo, Valor: Monto(a.Valor), Afectacion: string(a.Afectacion)})
 	}
 	for _, q := range c.Cuotas {
 		r.Cuotas = append(r.Cuotas, CuotaDTO{Numero: q.Numero, Monto: Monto(q.Monto), Vencimiento: q.Vencimiento.Format(time.DateOnly)})

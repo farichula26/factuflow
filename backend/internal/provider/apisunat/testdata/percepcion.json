@@ -6,10 +6,10 @@
     "_text": "2.0"
   },
   "cbc:ID": {
-    "_text": "F001-00000007"
+    "_text": "F001-00000029"
   },
   "cbc:IssueDate": {
-    "_text": "2026-12-09"
+    "_text": "2026-12-16"
   },
   "cbc:InvoiceTypeCode": {
     "_attributes": {
@@ -154,6 +154,9 @@
           "_text": "180.00"
         },
         "cac:TaxCategory": {
+          "cbc:Percent": {
+            "_text": "18.00"
+          },
           "cac:TaxScheme": {
             "cbc:ID": {
               "_text": "1000"

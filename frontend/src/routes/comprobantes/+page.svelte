@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import { api, ApiError } from '$lib/api';
-	import { BANDEJAS, badgeClassEstado, TIPOS_COMPROBANTE, UMBRAL_REPROCESOS, type BandejaId } from '$lib/catalogos';
+	import { BANDEJAS, badgeClassEstado, etiquetaBaja, TIPOS_COMPROBANTE, UMBRAL_REPROCESOS, type BandejaId } from '$lib/catalogos';
 	import CpeDrawer from '$lib/components/CpeDrawer.svelte';
 	import { sseStore } from '$lib/sse.svelte';
 	import { throttle } from '$lib/throttle';
@@ -393,6 +393,10 @@
 								</td>
 								<td class="px-4 py-2.5">
 									<span class={badgeClassEstado(c.estado)}>{c.estado}</span>
+									{#if etiquetaBaja(c.estado_baja)}
+										{@const b = etiquetaBaja(c.estado_baja)!}
+										<span class={b.clase}>{b.texto}</span>
+									{/if}
 									{#if (c.reprocesos ?? 0) > UMBRAL_REPROCESOS}
 										<span class="recurrente" title="Más de {UMBRAL_REPROCESOS} reprocesos: revisar si hay un problema recurrente">
 											Reprocesado {c.reprocesos} veces

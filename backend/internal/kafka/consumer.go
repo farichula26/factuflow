@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,12 +28,13 @@ var maxPausas = 10
 // Consumer consume un tópico con su propio grupo. Por registro: duerme hasta env.NotBefore, Handle,
 // publica Next y recién entonces hace commit del offset (at-least-once). Proc nil → solo registra (DLQ).
 //
-// Los registros se procesan en orden, uno a la vez: en un tópico de nivel todos llevan el mismo delay, así que
-// llegan ordenados por NotBefore. franz-go envía heartbeats en segundo plano y no tiene max.poll.interval, así
-// que dormir 30 min no saca al miembro del grupo; si un rebalanceo revoca la partición en curso, el registro se
-// abandona sin commit (el nuevo dueño lo reprocesa; el lease y el estado del Processor evitan doble envío).
-// shortcut: un solo registro a la vez por tópico (un NotBefore lejano en una partición retrasa a las demás);
-// basta para un RUC, pasar a una goroutine por partición si crece el volumen.
+// Cada partición asignada tiene su propio worker: dentro de una partición los registros se procesan en orden,
+// uno a la vez (en un tópico de nivel todos llevan el mismo delay, así que llegan ordenados por NotBefore), y
+// un NotBefore lejano en una partición no retrasa a las demás. Mientras un worker tiene registros en cola su
+// partición queda pausada: franz-go descarta lo que tenga en buffer sin avanzar el offset y lo vuelve a traer
+// al reanudar. franz-go envía heartbeats en segundo plano y no tiene max.poll.interval, así que dormir 30 min
+// no saca al miembro del grupo; si un rebalanceo revoca la partición, su worker abandona el registro en curso
+// sin commit (el nuevo dueño lo reprocesa; el lease y el estado del Processor evitan doble envío).
 type Consumer struct {
 	Brokers      []string
 	Group, Topic string
@@ -53,30 +55,48 @@ func Consumidores(brokers []string, proc *Processor, producer *kgo.Client, colas
 	return out
 }
 
+// partWorker procesa en orden los registros de una partición.
+type partWorker struct {
+	mu     sync.Mutex
+	queue  []*kgo.Record
+	wake   chan struct{} // capacidad 1: avisa que llegaron registros
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // Run consume hasta que ctx se cancele. Solo devuelve error si no puede crear el cliente.
 func (c *Consumer) Run(ctx context.Context) error {
 	var mu sync.Mutex
-	revocadas := map[int32]bool{}
-	var actual struct {
-		part   int32
-		cancel context.CancelFunc
-	}
-	revocar := func(_ context.Context, _ *kgo.Client, m map[string][]int32) {
+	workers := map[int32]*partWorker{}
+	parts := func(ps ...int32) map[string][]int32 { return map[string][]int32{c.Topic: ps} }
+
+	asignar := func(_ context.Context, cl *kgo.Client, m map[string][]int32) {
+		// Una partición que vuelve a este cliente no debe quedar pausada por su worker anterior.
+		cl.ResumeFetchPartitions(parts(m[c.Topic]...))
 		mu.Lock()
 		defer mu.Unlock()
 		for _, p := range m[c.Topic] {
-			revocadas[p] = true
-			if actual.cancel != nil && actual.part == p {
-				actual.cancel()
+			if workers[p] == nil {
+				workers[p] = c.iniciar(ctx, cl, p)
 			}
 		}
 	}
-	asignar := func(_ context.Context, _ *kgo.Client, m map[string][]int32) {
+	// revocar no vuelve hasta que los workers de esas particiones paran: ningún commit llega después del rebalanceo.
+	revocar := func(_ context.Context, cl *kgo.Client, m map[string][]int32) {
+		var parar []*partWorker
 		mu.Lock()
-		defer mu.Unlock()
 		for _, p := range m[c.Topic] {
-			delete(revocadas, p)
+			if w := workers[p]; w != nil {
+				w.cancel()
+				parar = append(parar, w)
+				delete(workers, p)
+			}
 		}
+		mu.Unlock()
+		for _, w := range parar {
+			<-w.done
+		}
+		cl.ResumeFetchPartitions(parts(m[c.Topic]...))
 	}
 	cl, err := kgo.NewClient(kgo.SeedBrokers(c.Brokers...), kgo.ConsumerGroup(c.Group), kgo.ConsumeTopics(c.Topic),
 		kgo.DisableAutoCommit(), kgo.OnPartitionsAssigned(asignar), kgo.OnPartitionsRevoked(revocar), kgo.OnPartitionsLost(revocar))
@@ -84,39 +104,78 @@ func (c *Consumer) Run(ctx context.Context) error {
 		return fmt.Errorf("cliente kafka %s: %w", c.Group, err)
 	}
 	defer cl.Close()
+	defer func() { // antes de Close: ningún worker hace commit con el cliente cerrado
+		mu.Lock()
+		ws := workers
+		workers = map[int32]*partWorker{}
+		mu.Unlock()
+		for _, w := range ws {
+			w.cancel()
+			<-w.done
+		}
+	}()
 	for {
-		fs := cl.PollRecords(ctx, 10)
+		fs := cl.PollRecords(ctx, 100)
 		if ctx.Err() != nil || fs.IsClientClosed() {
 			return nil
 		}
 		fs.EachError(func(t string, p int32, err error) {
 			slog.Error("fetch kafka", "group", c.Group, "topic", t, "partition", p, "err", err)
 		})
-		// Una partición con un registro abandonado no avanza más en este lote, aunque un callback la reasigne:
-		// procesar N+1 y hacer commit dejaría atrás a N.
-		abandonadas := map[int32]bool{}
-		for _, r := range fs.Records() {
-			mu.Lock()
-			if abandonadas[r.Partition] || revocadas[r.Partition] {
-				abandonadas[r.Partition] = true
-				mu.Unlock()
-				continue
-			}
-			rctx, cancel := context.WithCancel(ctx)
-			actual.part, actual.cancel = r.Partition, cancel
-			mu.Unlock()
-			if !c.procesar(rctx, cl, r) {
-				abandonadas[r.Partition] = true
+		fs.EachPartition(func(fp kgo.FetchTopicPartition) {
+			if len(fp.Records) == 0 {
+				return
 			}
 			mu.Lock()
-			actual.cancel = nil
+			w := workers[fp.Partition]
 			mu.Unlock()
-			cancel()
-			if ctx.Err() != nil {
-				return nil
+			if w == nil { // revocada entre el poll y aquí: sin commit, el nuevo dueño la relee
+				return
+			}
+			w.mu.Lock()
+			w.queue = append(w.queue, fp.Records...)
+			cl.PauseFetchPartitions(parts(fp.Partition))
+			w.mu.Unlock()
+			select {
+			case w.wake <- struct{}{}:
+			default:
+			}
+		})
+	}
+}
+
+// iniciar arranca el worker de la partición p.
+func (c *Consumer) iniciar(ctx context.Context, cl *kgo.Client, p int32) *partWorker {
+	wctx, cancel := context.WithCancel(ctx)
+	w := &partWorker{wake: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(w.done)
+		for {
+			w.mu.Lock()
+			if len(w.queue) == 0 {
+				// Pausa y reanudación bajo w.mu: el poll no puede encolar entre "cola vacía" y "reanudar".
+				if wctx.Err() == nil {
+					cl.ResumeFetchPartitions(map[string][]int32{c.Topic: {p}})
+				}
+				w.mu.Unlock()
+				select {
+				case <-w.wake:
+					continue
+				case <-wctx.Done():
+					return
+				}
+			}
+			r := w.queue[0]
+			w.queue = w.queue[1:]
+			w.mu.Unlock()
+			// Un registro abandonado (ctx cancelado) corta la partición: procesar el siguiente y hacer commit
+			// dejaría atrás al abandonado.
+			if !c.procesar(wctx, cl, r) {
+				return
 			}
 		}
-	}
+	}()
+	return w
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -126,7 +185,7 @@ var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 func (c *Consumer) procesar(ctx context.Context, cl *kgo.Client, r *kgo.Record) bool {
 	var env Envelope
 	err := json.Unmarshal(r.Value, &env)
-	if err == nil && (!uuidRe.MatchString(env.ComprobanteID) || (env.Op != "send" && env.Op != "poll")) {
+	if err == nil && (!uuidRe.MatchString(env.ComprobanteID) || !slices.Contains([]string{"send", "poll", "void_send", "void_poll"}, env.Op)) {
 		err = fmt.Errorf("comprobante_id %q u op %q inválidos", env.ComprobanteID, env.Op)
 	}
 	if err != nil { // reintentarlo bloquearía el tópico entero: se descarta

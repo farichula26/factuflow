@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,16 @@ const defaultLease = 45 * time.Second
 
 var _ Store = (*repository.Repo)(nil)
 
+// BajaStore persiste la comunicación de baja (voidBill) de un comprobante ACEPTADO.
+type BajaStore interface {
+	ObtenerBaja(ctx context.Context, id string) (*repository.Baja, error)
+	ReclamarBaja(ctx context.Context, id string, lease time.Duration) (bool, error)
+	LiberarBaja(ctx context.Context, id string) error
+	TransicionarBaja(ctx context.Context, id string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error
+}
+
+var _ BajaStore = (*repository.Repo)(nil)
+
 type Evento struct {
 	ComprobanteID, FileName string
 	Estado                  domain.Estado
@@ -50,6 +61,7 @@ type Evento struct {
 
 type Processor struct {
 	Store    Store
+	Bajas    BajaStore // nil → los mensajes de baja se descartan
 	Provider provider.InvoicingProvider
 	Ladder   Ladder
 	Now      func() time.Time
@@ -75,6 +87,23 @@ func (p *Processor) Handle(ctx context.Context, env Envelope) (Next, error) {
 		return p.send(ctx, env, c)
 	case "poll":
 		return p.poll(ctx, env, c)
+	case "void_send", "void_poll":
+		if p.Bajas == nil {
+			slog.Warn("mensaje de baja sin BajaStore; se descarta", "comprobante_id", c.ID)
+			return Next{}, nil
+		}
+		b, err := p.Bajas.ObtenerBaja(ctx, c.ID)
+		if err != nil || b == nil {
+			return Next{}, err
+		}
+		fileName, _, err := p.Store.DocumentBody(ctx, c.ID)
+		if err != nil {
+			return Next{}, fmt.Errorf("documentBody %s: %w", c.ID, err)
+		}
+		if env.Op == "void_send" {
+			return p.voidSend(ctx, env, c, b, fileName)
+		}
+		return p.voidPoll(ctx, env, b, fileName)
 	}
 	slog.Warn("envelope con op desconocida; se descarta", "comprobante_id", env.ComprobanteID, "op", env.Op)
 	return Next{}, nil
@@ -232,6 +261,110 @@ func (p *Processor) poll(ctx context.Context, env Envelope, c domain.Comprobante
 	return p.reintentar(ctx, env, fileName, domain.EstadoPendiente, in, now)
 }
 
+// voidSend pide la baja a APISUNAT (voidBill) y programa el sondeo de la comunicación de baja (RA/RC).
+func (p *Processor) voidSend(ctx context.Context, env Envelope, c domain.Comprobante, b *repository.Baja, fileName string) (Next, error) {
+	now, nivel := p.now(), p.Ladder.nivel(env)
+	if b.Estado == domain.EstadoPendiente && b.ProviderDocumentID != "" { // reentrega tras caer antes de publicar el poll
+		return Next{Topic: p.Ladder.Topics[0], Env: Envelope{ComprobanteID: c.ID, Op: "void_poll", NotBefore: now.Add(p.Ladder.Delays[0]), FirstPollAt: &now}}, nil
+	}
+	if b.Estado != domain.EstadoEncolado && b.Estado != domain.EstadoEnviando {
+		return Next{}, nil // duplicado
+	}
+	lease := cmp.Or(p.Lease, defaultLease)
+	ok, err := p.Bajas.ReclamarBaja(ctx, c.ID, lease)
+	if err != nil {
+		return Next{}, err
+	}
+	if !ok {
+		env.NotBefore = now.Add(lease + p.Ladder.Delays[0])
+		return Next{Topic: p.Ladder.Topics[0], Env: env}, nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, lease*9/10)
+	defer cancel()
+	start := time.Now()
+	if env.Ambiguo {
+		// Un voidBill anterior pudo haber llegado: si el original ya figura BAJA, la baja se dio por aceptada.
+		// shortcut: no se recupera el documentId de esa RA/RC (getAll no la busca por original), así que queda sin
+		// XML/CDR de baja; buscarla en getAll por fecha si hace falta el respaldo.
+		d, err := p.Provider.Get(pctx, c.ProviderDocumentID)
+		if esCaida(ctx, err) {
+			if lerr := p.Bajas.LiberarBaja(ctx, c.ID); lerr != nil {
+				return Next{}, lerr
+			}
+			return Next{}, p.caido(ctx, err)
+		}
+		if err == nil && d.Status == provider.Baja {
+			in := repository.Intento{Op: "baja", Nivel: nivel, Resultado: "adoptado", DuracionMs: msDesde(start)}
+			_, err := p.transicionarBaja(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEnviando}, domain.EstadoAceptado, repository.Cambios{}, in)
+			return Next{}, err
+		}
+	}
+	docID, err := p.Provider.Void(pctx, c.ProviderDocumentID, b.Motivo)
+	in := repository.Intento{Op: "baja", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
+	if err == nil {
+		p.arriba(ctx)
+		in.Resultado = "ok"
+		if ok, err := p.transicionarBaja(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEnviando}, domain.EstadoPendiente,
+			repository.Cambios{ProviderDocumentID: &docID}, in); !ok {
+			return Next{}, err
+		}
+		return Next{Topic: p.Ladder.Topics[0], Env: Envelope{ComprobanteID: c.ID, Op: "void_poll", NotBefore: now.Add(p.Ladder.Delays[0]), FirstPollAt: &now}}, nil
+	}
+	in.Error = err.Error()
+	var rej *provider.RejectedError
+	if errors.As(err, &rej) {
+		in.Resultado = "rechazado"
+		in.Codigos, in.SUNAT = domain.CodigosSUNAT([]string{rej.Detail}), sunatJSON([]string{rej.Detail}, nil)
+		_, err := p.transicionarBaja(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEnviando}, domain.EstadoError,
+			repository.Cambios{Faults: jsonList([]string{rej.Detail})}, in)
+		return Next{}, err
+	}
+	var te *provider.TransientError
+	ambiguo := !errors.As(err, &te) || te.Ambiguo
+	env.Ambiguo = env.Ambiguo || ambiguo
+	in.Resultado = map[bool]string{true: "ambiguo", false: "transitorio"}[ambiguo]
+	return p.reintentar(ctx, env, fileName, domain.EstadoEnviando, in, now)
+}
+
+// voidPoll sondea la comunicación de baja hasta su estado final.
+func (p *Processor) voidPoll(ctx context.Context, env Envelope, b *repository.Baja, fileName string) (Next, error) {
+	if b.Estado != domain.EstadoPendiente {
+		return Next{}, nil
+	}
+	now, nivel := p.now(), p.Ladder.nivel(env)
+	if env.FirstPollAt == nil {
+		env.FirstPollAt = &now
+	}
+	start := time.Now()
+	d, err := p.Provider.Get(ctx, b.ProviderDocumentID)
+	if esCaida(ctx, err) {
+		return Next{}, p.caido(ctx, err)
+	}
+	in := repository.Intento{Op: "baja_poll", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
+	if err != nil {
+		in.Resultado, in.Error = "transitorio", err.Error()
+		return p.reintentar(ctx, env, fileName, domain.EstadoPendiente, in, now)
+	}
+	p.arriba(ctx)
+	switch d.Status {
+	case provider.Aceptado, provider.Rechazado, provider.Excepcion:
+		in.Resultado = strings.ToLower(string(d.Status))
+		in.Codigos = domain.CodigosSUNAT(append(slices.Clone(d.Faults), d.Notes...))
+		in.SUNAT = sunatJSON(d.Faults, d.Notes)
+		set := repository.Cambios{FileName: ptr(d.FileName), XMLURL: ptr(d.XMLURL), CDRURL: ptr(d.CDRURL), Notas: jsonList(d.Notes), Faults: jsonList(d.Faults)}
+		if d.XMLURL != "" || d.CDRURL != "" {
+			set.ArchivosEstado = ptr("PENDIENTE")
+		}
+		ok, err := p.transicionarBaja(ctx, b.ComprobanteID, fileName, []domain.Estado{domain.EstadoPendiente}, domain.Estado(d.Status), set, in)
+		if err == nil && ok && p.OnFinal != nil && set.ArchivosEstado != nil {
+			p.OnFinal(b.ComprobanteID)
+		}
+		return Next{}, err
+	}
+	in.Resultado = "pendiente"
+	return p.reintentar(ctx, env, fileName, domain.EstadoPendiente, in, now)
+}
+
 // reintentar registra el intento quedándose en estado y programa el siguiente nivel, o pasa a DLQ si se agotó la escalera.
 func (p *Processor) reintentar(ctx context.Context, env Envelope, fileName string, estado domain.Estado, in repository.Intento, now time.Time) (Next, error) {
 	next := p.Ladder.After(env, now, in.Error)
@@ -243,10 +376,33 @@ func (p *Processor) reintentar(ctx context.Context, env Envelope, fileName strin
 			next.Env.LastError = in.Error
 		}
 	}
-	if ok, err := p.transicionar(ctx, env.ComprobanteID, fileName, []domain.Estado{estado}, a, repository.Cambios{}, in); !ok {
+	tr := p.transicionar
+	if esBaja(env.Op) {
+		tr = p.transicionarBaja
+	}
+	if ok, err := tr(ctx, env.ComprobanteID, fileName, []domain.Estado{estado}, a, repository.Cambios{}, in); !ok {
 		return Next{}, err
 	}
 	return next, nil
+}
+
+// transicionarBaja es transicionar para la baja. El evento lleva el estado del comprobante (sigue ACEPTADO) y el de
+// la baja en el detalle, para que las vistas no confundan uno con otro.
+func (p *Processor) transicionarBaja(ctx context.Context, id, fileName string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) (bool, error) {
+	in.ComprobanteID, in.CreatedAt = id, p.now()
+	if err := p.Bajas.TransicionarBaja(ctx, id, desde, a, set, in); err != nil {
+		if errors.Is(err, domain.ErrEstadoInvalido) {
+			slog.Info("transición de baja omitida: estado cambió", "comprobante_id", id, "a", a, "err", err)
+			return false, nil
+		}
+		return false, fmt.Errorf("transicionar baja %s a %s: %w", id, a, err)
+	}
+	detalle := "baja " + string(a) + ": " + in.Resultado
+	if in.Error != "" {
+		detalle += ": " + in.Error
+	}
+	p.notify(id, fileName, domain.EstadoAceptado, detalle, in.CreatedAt)
+	return true, nil
 }
 
 // transicionar aplica la transición y notifica. ok=false sin error si el estado ya no era el esperado (duplicado o carrera).

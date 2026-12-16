@@ -84,14 +84,16 @@ func (w *Worker) Run(ctx context.Context) {
 			return
 		case id := <-w.trigger:
 			w.archiveByID(ctx, id)
+			w.sweepBajas(ctx) // el aviso también llega cuando termina una baja
 		case <-ticker.C:
 			w.Sweep(ctx)
 		}
 	}
 }
 
-// Sweep procesa un lote de comprobantes con archivado pendiente o fallido.
+// Sweep procesa un lote de comprobantes (y de bajas) con archivado pendiente o fallido.
 func (w *Worker) Sweep(ctx context.Context) {
+	defer w.sweepBajas(ctx)
 	pendientes, err := w.Repo.ReclamarArchivosPendientes(ctx, 25)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -107,6 +109,38 @@ func (w *Worker) Sweep(ctx context.Context) {
 			slog.Warn("archivar comprobante", "comprobante_id", p.ID, "err", err)
 		}
 	}
+}
+
+func (w *Worker) sweepBajas(ctx context.Context) {
+	ps, err := w.Repo.BajasArchivoPendiente(ctx, 25)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("listar bajas por archivar", "err", err)
+		}
+		return
+	}
+	for _, p := range ps {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := w.ArchiveBaja(ctx, p); err != nil && ctx.Err() == nil {
+			slog.Warn("archivar baja", "comprobante_id", p.ID, "err", err)
+		}
+	}
+}
+
+// ArchiveBaja respalda el XML y CDR de la comunicación de baja como {fileName}-baja.xml y R-{fileName}-baja.{zip|xml}.
+func (w *Worker) ArchiveBaja(ctx context.Context, p repository.ArchivoPendiente) error {
+	saved, _, err := w.respaldar(ctx, p, "-baja")
+	if err == nil {
+		err = w.Repo.GuardarArchivoBaja(ctx, p.ID, saved)
+	}
+	if err != nil {
+		if merr := w.Repo.MarcarArchivoBajaFallido(ctx, p.ID); merr != nil {
+			slog.Warn("marcar archivo de baja fallido", "comprobante_id", p.ID, "err", merr)
+		}
+	}
+	return err
 }
 
 func (w *Worker) archiveByID(ctx context.Context, id string) {
@@ -133,17 +167,25 @@ func (w *Worker) archiveByID(ctx context.Context, id string) {
 
 // ArchiveOne descarga XML y CDR, extrae DigestValue y metadata CDR, y guarda ambas copias (PostgreSQL + disco).
 func (w *Worker) ArchiveOne(ctx context.Context, p repository.ArchivoPendiente) error {
-	var saved repository.ArchivoGuardado
-	var digest string
-	fn := domain.FileName(w.EmisorRUC, p.Tipo, p.Serie, p.Correlativo)
-	dir := DiskDir(w.ArchiveDir, p.FechaEmision)
-
-	fail := func(err error) error {
+	saved, digest, err := w.respaldar(ctx, p, "")
+	if err == nil {
+		err = w.Repo.GuardarArchivoComprobante(ctx, p.ID, digest, saved)
+	}
+	if err != nil {
 		if merr := w.Repo.MarcarArchivoFallido(ctx, p.ID, err.Error()); merr != nil {
 			slog.Warn("marcar archivo fallido", "comprobante_id", p.ID, "err", merr)
 		}
-		return err
 	}
+	return err
+}
+
+// respaldar descarga XML y CDR de p y los escribe en disco como {fileName}{sufijo}.xml y R-{fileName}{sufijo}.{ext}.
+func (w *Worker) respaldar(ctx context.Context, p repository.ArchivoPendiente, sufijo string) (repository.ArchivoGuardado, string, error) {
+	var saved repository.ArchivoGuardado
+	var digest string
+	fn := domain.FileName(w.EmisorRUC, p.Tipo, p.Serie, p.Correlativo) + sufijo
+	dir := DiskDir(w.ArchiveDir, p.FechaEmision)
+	fail := func(err error) (repository.ArchivoGuardado, string, error) { return saved, "", err }
 
 	if p.XMLURL != "" {
 		rawXML, err := w.download(ctx, p.XMLURL)
@@ -195,10 +237,7 @@ func (w *Worker) ArchiveOne(ctx context.Context, p repository.ArchivoPendiente) 
 		}
 	}
 
-	if err := w.Repo.GuardarArchivoComprobante(ctx, p.ID, digest, saved); err != nil {
-		return fail(err)
-	}
-	return nil
+	return saved, digest, nil
 }
 
 func (w *Worker) download(ctx context.Context, rawURL string) ([]byte, error) {

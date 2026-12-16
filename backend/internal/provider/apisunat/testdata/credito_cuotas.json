@@ -6,10 +6,10 @@
     "_text": "2.0"
   },
   "cbc:ID": {
-    "_text": "F001-00000004"
+    "_text": "F001-00000026"
   },
   "cbc:IssueDate": {
-    "_text": "2026-12-09"
+    "_text": "2026-12-16"
   },
   "cbc:InvoiceTypeCode": {
     "_attributes": {
@@ -109,7 +109,7 @@
         "_text": "500.00"
       },
       "cbc:PaymentDueDate": {
-        "_text": "2027-01-08"
+        "_text": "2027-01-15"
       }
     },
     {
@@ -126,7 +126,7 @@
         "_text": "680.00"
       },
       "cbc:PaymentDueDate": {
-        "_text": "2027-02-07"
+        "_text": "2027-02-14"
       }
     }
   ],
@@ -152,6 +152,9 @@
           "_text": "180.00"
         },
         "cac:TaxCategory": {
+          "cbc:Percent": {
+            "_text": "18.00"
+          },
           "cac:TaxScheme": {
             "cbc:ID": {
               "_text": "1000"

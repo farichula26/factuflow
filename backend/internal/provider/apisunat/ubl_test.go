@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/farid/factuflow/internal/domain"
+	"github.com/farid/factuflow/internal/provider/apisunat/casos"
 	"github.com/shopspring/decimal"
 )
 
@@ -56,80 +57,47 @@ func item(desc, cant, vu, dscto string, af domain.Afectacion) domain.Item {
 	return it
 }
 
-// cuotas vencen a +30 y +60 días de la emisión del envío ACEPTADO (2026-12-09).
-func cuotas(montos ...string) []domain.Cuota {
-	venc := []string{"2027-01-08", "2027-02-07"}
-	var cs []domain.Cuota
-	for i, m := range montos {
-		v, _ := time.Parse("2006-01-02", venc[i])
-		cs = append(cs, domain.Cuota{Numero: i + 1, Monto: dec(m), Vencimiento: v})
-	}
-	return cs
-}
-
 // Emisor del sandbox DESARROLLO (datos de prueba de APISUNAT, sin valor legal).
 var emisorSandbox = Emisor{RUC: "15000000000", RazonSocial: "Somos Fantasmas", Direccion: "Jr. LOS FANTASMAS 67", Ubigeo: "150101"}
 
-// Mismos casos que cmd/sandbox; fecha y correlativo son los del envío ACEPTADO.
+// Cada testdata/<caso>.json es el body que el sandbox dejó ACEPTADO; se reconstruye con casos.Casos usando la
+// serie, el correlativo y la fecha del propio fixture.
 func TestBuildDocumentBody(t *testing.T) {
-	ruc := domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "CLIENTE DE PRUEBA S.A.C."}
-	g, ex, ina := domain.AfectacionGravado, domain.AfectacionExonerado, domain.AfectacionInafecto
-	cases := []struct {
-		nombre, fecha string
-		c             domain.Comprobante
-	}{
-		{"factura_gravado_simple", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc,
-			Items: []domain.Item{item("PRODUCTO A", "2", "100.00", "", g), item("PRODUCTO B", "1", "50.00", "", g)}}},
-		{"boleta_gravado", "2026-12-09", domain.Comprobante{Tipo: domain.TipoBoleta, Serie: "B001", Correlativo: 1,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: domain.Cliente{TipoDoc: "1", NumDoc: "12345678", Nombre: "CLIENTE BOLETA"},
-			Items: []domain.Item{item("SERVICIO", "1", "100.00", "", g)}}},
-		{"mixto_descuentos", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 2,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc, DescuentoGlobal: dec("10.00"),
-			Items: []domain.Item{item("GRAVADO CON DESCUENTO", "1", "100.00", "10.00", g),
-				item("EXONERADO", "1", "100.00", "", ex), item("INAFECTO", "1", "50.00", "", ina)}}},
-		{"usd", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 3,
-			Moneda: "USD", TipoCambio: dec("3.750"), FormaPago: "Contado", Cliente: ruc,
-			Items: []domain.Item{item("PRODUCTO USD", "2", "50.00", "", g)}}},
-		{"credito_cuotas", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 4,
-			Moneda: "PEN", FormaPago: "Credito", Cliente: ruc, Cuotas: cuotas("500.00", "680.00"),
-			Items: []domain.Item{item("SERVICIO AL CREDITO", "1", "1000.00", "", g)}}},
-		{"detraccion", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 5,
-			Moneda: "PEN", FormaPago: "Credito", Cliente: ruc, Cuotas: cuotas("500.00", "538.00"),
-			Detraccion: &domain.Detraccion{Codigo: "037", Porcentaje: dec("12"), CuentaBN: "00-000-000000", MedioPago: "001"},
-			Items:      []domain.Item{item("SERVICIO SUJETO A DETRACCION", "1", "1000.00", "", g)}}},
-		{"retencion", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 6,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc, Retencion: &domain.Retencion{Porcentaje: dec("3")},
-			Items: []domain.Item{item("SERVICIO SUJETO A RETENCION", "1", "1000.00", "", g)}}},
-		{"percepcion", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 7,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc, Percepcion: &domain.Percepcion{Codigo: "51", Porcentaje: dec("2")},
-			Items: []domain.Item{item("PRODUCTO SUJETO A PERCEPCION", "1", "1000.00", "", g)}}},
-		{"nota_credito", "2026-12-09", domain.Comprobante{Tipo: domain.TipoNotaCredito, Serie: "FC01", Correlativo: 1,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc,
-			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01"},
-			Items:      []domain.Item{item("PRODUCTO A", "2", "100.00", "", g), item("PRODUCTO B", "1", "50.00", "", g)}}},
-		{"nota_debito", "2026-12-09", domain.Comprobante{Tipo: domain.TipoNotaDebito, Serie: "FD01", Correlativo: 1,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc,
-			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 2, MotivoCodigo: "02"},
-			Items:      []domain.Item{item("AUMENTO EN EL VALOR", "1", "10.00", "", g)}}},
-		{"cantidad_fraccional", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 8,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: ruc,
-			Items: []domain.Item{item("PRODUCTO A GRANEL", "2.5", "33.333333", "", g)}}},
-		{"caracteres_xml", "2026-12-09", domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 9,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "A & B <S.A.C.>"},
-			Items: []domain.Item{item("CAÑO PVC CODO 90°", "1", "10.00", "", g)}}},
-		{"boleta_sin_doc", "2026-12-09", domain.Comprobante{Tipo: domain.TipoBoleta, Serie: "B001", Correlativo: 2,
-			Moneda: "PEN", FormaPago: "Contado", Cliente: domain.Cliente{TipoDoc: "0", NumDoc: "-", Nombre: "CLIENTES VARIOS"},
-			Items: []domain.Item{item("VENTA MENOR", "1", "50.00", "", g)}}},
+	files, err := filepath.Glob(filepath.Join("testdata", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("sin fixtures: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.nombre, func(t *testing.T) {
-			want, err := os.ReadFile(filepath.Join("testdata", tc.nombre+".json"))
+	for _, f := range files {
+		nombre := strings.TrimSuffix(filepath.Base(f), ".json")
+		t.Run(nombre, func(t *testing.T) {
+			build, ok := casos.Casos[nombre]
+			if !ok {
+				t.Fatalf("fixture %s sin caso en casos.Casos", nombre)
+			}
+			want, err := os.ReadFile(f)
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := tc.c
-			c.FechaEmision, _ = time.Parse("2006-01-02", tc.fecha)
+			var cab struct {
+				ID, IssueDate struct {
+					Text string `json:"_text"`
+				}
+			}
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(want, &raw); err != nil {
+				t.Fatal(err)
+			}
+			_ = json.Unmarshal(raw["cbc:ID"], &cab.ID)
+			_ = json.Unmarshal(raw["cbc:IssueDate"], &cab.IssueDate)
+			fecha, err := time.Parse("2006-01-02", cab.IssueDate.Text)
+			if err != nil {
+				t.Fatalf("IssueDate del fixture: %v", err)
+			}
+			c := build(fecha)
+			c.FechaEmision = fecha
+			if _, err := fmt.Sscanf(cab.ID.Text[5:], "%d", &c.Correlativo); err != nil {
+				t.Fatalf("cbc:ID del fixture %q: %v", cab.ID.Text, err)
+			}
 			tot, err := c.Validar(dec("0.18"))
 			if err != nil {
 				t.Fatal(err)

@@ -411,11 +411,11 @@ func TestCaidaRetieneSinGastarIntentos(t *testing.T) {
 		t.Fatal("la caída no se detectó")
 	}
 	time.Sleep(time.Second)
-	if n := len(pv.Sends); n != 0 {
+	if n := pv.NumSends(); n != 0 {
 		t.Fatalf("hubo %d envíos con APISUNAT caída", n)
 	}
 
-	pv.Caido = false
+	pv.SetCaido(false)
 	deadline = time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		listos := 0
@@ -436,8 +436,8 @@ func TestCaidaRetieneSinGastarIntentos(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if len(pv.Sends) != len(ids) {
-		t.Fatalf("envíos = %d, want %d (uno por CPE)", len(pv.Sends), len(ids))
+	if pv.NumSends() != len(ids) {
+		t.Fatalf("envíos = %d, want %d (uno por CPE)", pv.NumSends(), len(ids))
 	}
 	if salud.CaidaDesde() != nil {
 		t.Fatal("salud sigue caída tras la recuperación")
@@ -505,4 +505,63 @@ func TestCaidaPersistenteNoRetieneElTopico(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("el registro sigue retenido: no pasó a la escalera tras maxPausas sondeos")
+}
+
+// Un NotBefore lejano en una partición no retrasa a las demás: cada partición tiene su propio worker.
+func TestConcurrenciaPorParticion(t *testing.T) {
+	repo, brokers := testRepo(t), testBrokers(t)
+	colas, _ := testColas(t, brokers)
+	ladder := NewLadder([]time.Duration{time.Second, 2 * time.Second, 3 * time.Second})
+	ladder.Topics = [3]string{colas[1].Topic, colas[2].Topic, colas[3].Topic}
+	lejano, cercano := crearCPE(t, repo, colas[0].Topic), crearCPE(t, repo, colas[0].Topic)
+
+	enviados := make(chan string, 2)
+	proc := &Processor{Store: repo, Provider: mock.New(), Ladder: ladder, Notify: func(e Evento) {
+		if e.Estado == domain.EstadoPendiente {
+			enviados <- e.ComprobanteID
+		}
+	}}
+	prod, err := NewProducer(brokers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prod.Close()
+	manual, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manual.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env := func(id string, nb time.Time) []byte {
+		b, _ := json.Marshal(Envelope{ComprobanteID: id, Op: "send", NotBefore: nb})
+		return b
+	}
+	// Holgado: unirse al grupo puede tardar varios segundos (rebalanceo inicial).
+	limite := time.Now().Add(10 * time.Second)
+	if err := manual.ProduceSync(ctx,
+		&kgo.Record{Topic: colas[0].Topic, Partition: 0, Value: env(lejano.ID, limite)},
+		&kgo.Record{Topic: colas[0].Topic, Partition: 1, Value: env(cercano.ID, time.Now())},
+	).FirstErr(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- (&Consumer{Brokers: brokers, Group: colas[0].Group, Topic: colas[0].Topic, Proc: proc, Producer: prod}).Run(ctx)
+	}()
+	select {
+	case id := <-enviados:
+		if id != cercano.ID {
+			t.Fatalf("primero se envió %s; want el de NotBefore inmediato %s", id, cercano.ID)
+		}
+		if time.Now().After(limite) {
+			t.Fatal("el registro inmediato esperó al lejano")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("el registro inmediato no se procesó")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }

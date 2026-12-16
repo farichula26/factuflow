@@ -1,0 +1,252 @@
+{
+  "cbc:UBLVersionID": {
+    "_text": "2.1"
+  },
+  "cbc:CustomizationID": {
+    "_text": "2.0"
+  },
+  "cbc:ID": {
+    "_text": "FC01-00000005"
+  },
+  "cbc:IssueDate": {
+    "_text": "2026-12-16"
+  },
+  "cbc:Note": [
+    {
+      "_attributes": {
+        "languageLocaleID": "1000"
+      },
+      "_text": "CIENTO CUATRO CON 00/100 SOLES"
+    },
+    {
+      "_attributes": {
+        "languageLocaleID": "2007"
+      },
+      "_text": "Operación sujeta al IVAP"
+    }
+  ],
+  "cbc:DocumentCurrencyCode": {
+    "_text": "PEN"
+  },
+  "cac:DiscrepancyResponse": {
+    "cbc:ReferenceID": {
+      "_text": "F001-00000038"
+    },
+    "cbc:ResponseCode": {
+      "_text": "12"
+    },
+    "cbc:Description": {
+      "_text": "Ajustes afectos al IVAP"
+    }
+  },
+  "cac:BillingReference": {
+    "cac:InvoiceDocumentReference": {
+      "cbc:ID": {
+        "_text": "F001-00000038"
+      },
+      "cbc:DocumentTypeCode": {
+        "_text": "01"
+      }
+    }
+  },
+  "cac:AccountingSupplierParty": {
+    "cac:Party": {
+      "cac:PartyIdentification": {
+        "cbc:ID": {
+          "_attributes": {
+            "schemeID": "6"
+          },
+          "_text": "15000000000"
+        }
+      },
+      "cac:PartyLegalEntity": {
+        "cbc:RegistrationName": {
+          "_text": "Somos Fantasmas"
+        },
+        "cac:RegistrationAddress": {
+          "cbc:ID": {
+            "_text": "150101"
+          },
+          "cbc:AddressTypeCode": {
+            "_text": "0000"
+          },
+          "cac:AddressLine": {
+            "cbc:Line": {
+              "_text": "Jr. LOS FANTASMAS 67"
+            }
+          },
+          "cac:Country": {
+            "cbc:IdentificationCode": {
+              "_text": "PE"
+            }
+          }
+        }
+      }
+    }
+  },
+  "cac:AccountingCustomerParty": {
+    "cac:Party": {
+      "cac:PartyIdentification": {
+        "cbc:ID": {
+          "_attributes": {
+            "schemeID": "6"
+          },
+          "_text": "20100066603"
+        }
+      },
+      "cac:PartyLegalEntity": {
+        "cbc:RegistrationName": {
+          "_text": "CLIENTE DE PRUEBA S.A.C."
+        }
+      }
+    }
+  },
+  "cac:TaxTotal": {
+    "cbc:TaxAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "4.00"
+    },
+    "cac:TaxSubtotal": [
+      {
+        "cbc:TaxableAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "100.00"
+        },
+        "cbc:TaxAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "4.00"
+        },
+        "cac:TaxCategory": {
+          "cbc:Percent": {
+            "_text": "4.00"
+          },
+          "cac:TaxScheme": {
+            "cbc:ID": {
+              "_text": "1016"
+            },
+            "cbc:Name": {
+              "_text": "IVAP"
+            },
+            "cbc:TaxTypeCode": {
+              "_text": "VAT"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "cac:LegalMonetaryTotal": {
+    "cbc:LineExtensionAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "100.00"
+    },
+    "cbc:TaxInclusiveAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "104.00"
+    },
+    "cbc:PayableAmount": {
+      "_attributes": {
+        "currencyID": "PEN"
+      },
+      "_text": "104.00"
+    }
+  },
+  "cac:CreditNoteLine": [
+    {
+      "cbc:ID": {
+        "_text": "1"
+      },
+      "cbc:CreditedQuantity": {
+        "_attributes": {
+          "unitCode": "NIU"
+        },
+        "_text": "1"
+      },
+      "cbc:LineExtensionAmount": {
+        "_attributes": {
+          "currencyID": "PEN"
+        },
+        "_text": "100.00"
+      },
+      "cac:PricingReference": {
+        "cac:AlternativeConditionPrice": {
+          "cbc:PriceAmount": {
+            "_attributes": {
+              "currencyID": "PEN"
+            },
+            "_text": "104.00"
+          },
+          "cbc:PriceTypeCode": {
+            "_text": "01"
+          }
+        }
+      },
+      "cac:TaxTotal": {
+        "cbc:TaxAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "4.00"
+        },
+        "cac:TaxSubtotal": [
+          {
+            "cbc:TaxableAmount": {
+              "_attributes": {
+                "currencyID": "PEN"
+              },
+              "_text": "100.00"
+            },
+            "cbc:TaxAmount": {
+              "_attributes": {
+                "currencyID": "PEN"
+              },
+              "_text": "4.00"
+            },
+            "cac:TaxCategory": {
+              "cbc:Percent": {
+                "_text": "4.00"
+              },
+              "cbc:TaxExemptionReasonCode": {
+                "_text": "17"
+              },
+              "cac:TaxScheme": {
+                "cbc:ID": {
+                  "_text": "1016"
+                },
+                "cbc:Name": {
+                  "_text": "IVAP"
+                },
+                "cbc:TaxTypeCode": {
+                  "_text": "VAT"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cac:Item": {
+        "cbc:Description": {
+          "_text": "AJUSTE ARROZ PILADO"
+        }
+      },
+      "cac:Price": {
+        "cbc:PriceAmount": {
+          "_attributes": {
+            "currencyID": "PEN"
+          },
+          "_text": "100.00"
+        }
+      }
+    }
+  ]
+}

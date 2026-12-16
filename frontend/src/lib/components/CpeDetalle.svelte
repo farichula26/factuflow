@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { api, ApiError } from '$lib/api';
-	import { badgeClassEstado, TIPOS_COMPROBANTE } from '$lib/catalogos';
+	import { badgeClassEstado, etiquetaBaja, PLAZO_BAJA_DIAS, TIPOS_COMPROBANTE } from '$lib/catalogos';
+	import { fechaLima } from '$lib/fechas';
 	import { draftStore } from '$lib/draft.svelte';
 	import { sseStore } from '$lib/sse.svelte';
 	import type { CPEResponse } from '$lib/types';
@@ -23,6 +24,41 @@
 	let error = $state('');
 	let actionMsg = $state('');
 	let reenviando = $state(false);
+	let anulando = $state(false);
+	let anularAbierto = $state(false);
+	let motivoBaja = $state('');
+
+	const etiqueta = $derived(etiquetaBaja(cpe?.baja?.estado));
+	// SUNAT admite la baja hasta 7 días calendario desde la emisión; luego corresponde una nota de crédito.
+	const diasDesdeEmision = $derived(
+		cpe ? Math.round((Date.parse(fechaLima()) - Date.parse(cpe.fecha_emision)) / 86_400_000) : 0
+	);
+	const puedeAnular = $derived(
+		!!cpe &&
+			cpe.estado === 'ACEPTADO' &&
+			diasDesdeEmision <= PLAZO_BAJA_DIAS &&
+			(!cpe.baja || ['ERROR', 'RECHAZADO', 'EXCEPCION', 'DLQ'].includes(cpe.baja.estado))
+	);
+
+	async function handleAnular(e: Event) {
+		e.preventDefault();
+		if (!cpe || anulando) return;
+		anulando = true;
+		actionMsg = '';
+		error = '';
+		try {
+			await api.anularCPE(cpe.id, motivoBaja.trim());
+			actionMsg = 'Comunicación de baja encolada. SUNAT la procesa en unos minutos.';
+			anularAbierto = false;
+			motivoBaja = '';
+			await cargar(cpe.id);
+			onUpdated?.();
+		} catch (err) {
+			error = err instanceof ApiError ? err.message : 'No se pudo solicitar la baja.';
+		} finally {
+			anulando = false;
+		}
+	}
 
 	async function cargar(id: string) {
 		loading = true;
@@ -111,6 +147,9 @@
 					{cpe.serie}-{String(cpe.correlativo).padStart(8, '0')}
 				</h2>
 				<span class={badgeClassEstado(cpe.estado)}>{cpe.estado}</span>
+				{#if etiqueta}
+					<span class={etiqueta.clase}>{etiqueta.texto}</span>
+				{/if}
 				<span class="badge badge-neutral font-mono-num">v{cpe.version}</span>
 				{#if cpe.archivos_estado === 'ARCHIVADO'}
 					<span class="badge badge-ok" title="XML/CDR respaldados localmente en BD y disco">Archivado local</span>
@@ -224,12 +263,63 @@
 				</button>
 			{/if}
 
-			{#if cpe.estado === 'ACEPTADO' && (cpe.tipo === '01' || cpe.tipo === '03')}
+			{#if cpe.estado === 'ACEPTADO' && (cpe.tipo === '01' || cpe.tipo === '03') && cpe.baja?.estado !== 'ACEPTADO'}
 				<button type="button" class="btn-secondary text-xs" onclick={emitirNotaCredito}>
 					Emitir Nota de Crédito
 				</button>
 			{/if}
+			{#if puedeAnular && !anularAbierto}
+				<button type="button" class="btn-secondary text-xs text-[#991b1b]" onclick={() => (anularAbierto = true)}>
+					Anular comprobante
+				</button>
+			{/if}
 		</div>
+
+		{#if anularAbierto}
+			<form class="space-y-2 rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-xs" onsubmit={handleAnular}>
+				<label for="motivo-baja" class="block font-semibold text-[#991b1b]">
+					Motivo de la baja (se comunica a SUNAT; quedan {PLAZO_BAJA_DIAS - diasDesdeEmision} día(s) de plazo)
+				</label>
+				<input
+					id="motivo-baja"
+					bind:value={motivoBaja}
+					minlength={3}
+					maxlength={100}
+					required
+					placeholder="Ej. Error en el precio del ítem"
+					class="field-input text-xs"
+				/>
+				<div class="flex gap-2">
+					<button type="submit" class="btn-primary text-xs" disabled={anulando || motivoBaja.trim().length < 3}>
+						{anulando ? 'Solicitando…' : 'Confirmar anulación'}
+					</button>
+					<button type="button" class="btn-secondary text-xs" onclick={() => (anularAbierto = false)}>Cancelar</button>
+				</div>
+			</form>
+		{/if}
+
+		{#if cpe.baja}
+			<div class="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+				<p class="font-semibold text-[var(--ink-primary)]">
+					Comunicación de baja · <span class={badgeClassEstado(cpe.baja.estado)}>{cpe.baja.estado}</span>
+				</p>
+				<p class="text-[var(--ink-secondary)]">Motivo: {cpe.baja.motivo}</p>
+				{#if cpe.baja.file_name}
+					<p class="font-mono-num text-[var(--ink-muted)]">{cpe.baja.file_name}</p>
+				{/if}
+				{#each [...(cpe.baja.faults ?? []), ...(cpe.baja.notas ?? [])] as m}
+					<p class="text-[#991b1b]">{m}</p>
+				{/each}
+				<div class="flex gap-2 pt-1">
+					{#if cpe.baja.tiene_xml}
+						<a href={`/api/cpe/${cpe.id}/baja/xml`} download class="btn-secondary text-xs">XML de baja</a>
+					{/if}
+					{#if cpe.baja.tiene_cdr}
+						<a href={`/api/cpe/${cpe.id}/baja/cdr`} download class="btn-secondary text-xs">CDR de baja</a>
+					{/if}
+				</div>
+			</div>
+		{/if}
 
 		{#if cpe.faults && cpe.faults.length > 0}
 			<div class="rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-xs text-[#991b1b]">

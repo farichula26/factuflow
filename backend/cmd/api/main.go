@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -51,6 +52,11 @@ func run() error {
 	if _, ok := pcfg.ConnConfig.RuntimeParams["max_parallel_workers_per_gather"]; !ok {
 		pcfg.ConnConfig.RuntimeParams["max_parallel_workers_per_gather"] = "0"
 	}
+	// Cada partición de cada cola tiene su worker (4 colas × 3 particiones) además de HTTP y el archivador: el
+	// default de pgx (máx(4, CPUs)) los haría esperar conexión. Se ajusta con pool_max_conns en DATABASE_URL.
+	if !strings.Contains(cfg.DatabaseURL, "pool_max_conns") {
+		pcfg.MaxConns = max(pcfg.MaxConns, 20)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
 		return err
@@ -90,7 +96,7 @@ func run() error {
 	hub := &handler.Hub{}
 	salud := &kafka.Salud{}
 	archWorker := archiver.New(repo, cfg.EmisorRUC, cfg.ArchiveDir, cfg.APISUNATBaseURL, nil)
-	proc := &kafka.Processor{Store: repo, Provider: prov, Ladder: kafka.NewLadder(cfg.RetryDelays), Notify: hub.Publish, OnFinal: archWorker.Trigger, Salud: salud}
+	proc := &kafka.Processor{Store: repo, Bajas: repo, Provider: prov, Ladder: kafka.NewLadder(cfg.RetryDelays), Notify: hub.Publish, OnFinal: archWorker.Trigger, Salud: salud}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {

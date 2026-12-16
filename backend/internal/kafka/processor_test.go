@@ -823,3 +823,133 @@ func TestProcessorPollMarcaArchivosPendientesYDisparaOnFinal(t *testing.T) {
 		t.Fatalf("archivosEstado=%q triggered=%v", st.c.ArchivosEstado, triggered)
 	}
 }
+
+// fakeBajas imita repository.Repo para la tabla bajas.
+type fakeBajas struct {
+	b        *repository.Baja
+	intentos []repository.Intento
+}
+
+func (f *fakeBajas) ObtenerBaja(context.Context, string) (*repository.Baja, error) {
+	if f.b == nil {
+		return nil, nil
+	}
+	b := *f.b
+	return &b, nil
+}
+
+func (f *fakeBajas) ReclamarBaja(context.Context, string, time.Duration) (bool, error) {
+	if f.b.Estado != domain.EstadoEncolado && f.b.Estado != domain.EstadoEnviando {
+		return false, nil
+	}
+	f.b.Estado = domain.EstadoEnviando
+	return true, nil
+}
+
+func (f *fakeBajas) LiberarBaja(context.Context, string) error { return nil }
+
+func (f *fakeBajas) TransicionarBaja(_ context.Context, _ string, desde []domain.Estado, a domain.Estado, set repository.Cambios, in repository.Intento) error {
+	if !slices.Contains(desde, f.b.Estado) {
+		return fmt.Errorf("baja %s: %w", f.b.Estado, domain.ErrEstadoInvalido)
+	}
+	f.b.Estado = a
+	if set.ProviderDocumentID != nil {
+		f.b.ProviderDocumentID = *set.ProviderDocumentID
+	}
+	if set.FileName != nil {
+		f.b.FileName = *set.FileName
+	}
+	if set.XMLURL != nil {
+		f.b.XMLURL = *set.XMLURL
+	}
+	f.intentos = append(f.intentos, in)
+	return nil
+}
+
+// voidFalla hace fallar Void con err sin tocar el resto del mock.
+type voidFalla struct {
+	*mock.Mock
+	err   error
+	voids int
+}
+
+func (v *voidFalla) Void(ctx context.Context, id, motivo string) (string, error) {
+	v.voids++
+	if v.err != nil {
+		return "", v.err
+	}
+	return v.Mock.Void(ctx, id, motivo)
+}
+
+func bajaSetup(pv provider.InvoicingProvider, m *mock.Mock) (*Processor, *fakeBajas, *[]Evento, *[]string) {
+	st := newFakeStore(domain.EstadoAceptado)
+	st.c.ProviderDocumentID = "orig"
+	m.Docs["orig"] = provider.Documento{ID: "orig", Status: provider.Aceptado, FileName: st.fileName}
+	fb := &fakeBajas{b: &repository.Baja{ComprobanteID: "c1", Motivo: "Error en el precio", Estado: domain.EstadoEncolado}}
+	p, evs := newProcessor(st, pv)
+	p.Bajas = fb
+	var finales []string
+	p.OnFinal = func(id string) { finales = append(finales, id) }
+	return p, fb, evs, &finales
+}
+
+func TestBajaEnviaYSondeaHastaAceptado(t *testing.T) {
+	m := mock.New()
+	p, fb, evs, finales := bajaSetup(m, m)
+	next, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "void_send"})
+	if err != nil || fb.b.Estado != domain.EstadoPendiente || next.Env.Op != "void_poll" || next.Topic != "cpe.retry.1m" {
+		t.Fatalf("void_send: next=%+v baja=%+v err=%v", next, fb.b, err)
+	}
+	if m.Docs["orig"].Status != provider.Baja {
+		t.Fatalf("el original debe quedar BAJA en el proveedor")
+	}
+	ra := m.Docs[fb.b.ProviderDocumentID]
+	ra.Status, ra.XMLURL, ra.FileName = provider.Aceptado, "https://x.apisunat.com/ra.xml", "20123456789-RA-20261209-00001"
+	m.Docs[ra.ID] = ra
+	if next, err = p.Handle(context.Background(), next.Env); err != nil || next.Topic != "" {
+		t.Fatalf("void_poll: %+v %v", next, err)
+	}
+	if fb.b.Estado != domain.EstadoAceptado || fb.b.FileName != ra.FileName || len(*finales) != 1 {
+		t.Fatalf("baja = %+v, finales = %v", fb.b, *finales)
+	}
+	for _, e := range *evs {
+		if e.Estado != domain.EstadoAceptado || !strings.HasPrefix(e.Detalle, "baja ") {
+			t.Fatalf("los eventos de baja conservan el estado del CPE: %+v", e)
+		}
+	}
+	if ops := []string{fb.intentos[0].Op, fb.intentos[1].Op}; ops[0] != "baja" || ops[1] != "baja_poll" {
+		t.Fatalf("intentos = %v", ops)
+	}
+}
+
+func TestBajaRechazadaPorAPISUNATQuedaEnError(t *testing.T) {
+	m := mock.New()
+	pv := &voidFalla{Mock: m, err: &provider.RejectedError{HTTPStatus: 400, Detail: "fuera de plazo"}}
+	p, fb, _, _ := bajaSetup(pv, m)
+	if next, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "void_send"}); err != nil || next.Topic != "" {
+		t.Fatalf("%+v %v", next, err)
+	}
+	if fb.b.Estado != domain.EstadoError || fb.intentos[0].Resultado != "rechazado" {
+		t.Fatalf("baja = %+v intentos=%+v", fb.b, fb.intentos)
+	}
+}
+
+func TestBajaTransitoriaReintentaYAdoptaSiYaFigura(t *testing.T) {
+	m := mock.New()
+	pv := &voidFalla{Mock: m, err: &provider.TransientError{Err: errors.New("timeout"), Ambiguo: true}}
+	p, fb, _, _ := bajaSetup(pv, m)
+	next, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "void_send"})
+	if err != nil || next.Topic != "cpe.retry.1m" || !next.Env.Ambiguo || fb.b.Estado != domain.EstadoEnviando {
+		t.Fatalf("reintento: %+v baja=%+v %v", next, fb.b, err)
+	}
+	// El voidBill ambiguo sí llegó: el original ya figura BAJA y no se vuelve a pedir.
+	o := m.Docs["orig"]
+	o.Status = provider.Baja
+	m.Docs["orig"] = o
+	if _, err := p.Handle(context.Background(), next.Env); err != nil {
+		t.Fatal(err)
+	}
+	if fb.b.Estado != domain.EstadoAceptado || pv.voids != 1 || fb.intentos[len(fb.intentos)-1].Resultado != "adoptado" {
+		t.Fatalf("baja = %+v voids=%d", fb.b, pv.voids)
+	}
+}

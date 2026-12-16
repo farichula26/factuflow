@@ -9,9 +9,42 @@ export const TIPOS_COMPROBANTE: Record<string, string> = {
 
 export const AFECTACIONES_IGV: Record<string, string> = {
 	'10': 'Gravado (18%)',
+	'17': 'Gravado IVAP (4%)',
 	'20': 'Exonerado',
-	'30': 'Inafecto'
+	'30': 'Inafecto',
+	'40': 'Exportación'
 };
+
+// Catálogo 07, operaciones gratuitas: no suman al total (valor referencial).
+export const AFECTACIONES_GRATUITAS: Record<string, string> = {
+	'11': 'Gravado - Retiro por premio',
+	'12': 'Gravado - Retiro por donación',
+	'13': 'Gravado - Retiro',
+	'14': 'Gravado - Retiro por publicidad',
+	'15': 'Gravado - Bonificación',
+	'16': 'Gravado - Entrega a trabajadores',
+	'21': 'Exonerado - Transferencia gratuita',
+	'31': 'Inafecto - Bonificación',
+	'32': 'Inafecto - Retiro',
+	'33': 'Inafecto - Muestras médicas',
+	'34': 'Inafecto - Convenio colectivo',
+	'35': 'Inafecto - Premio',
+	'36': 'Inafecto - Publicidad'
+};
+
+export const esGratuita = (af: string) => af in AFECTACIONES_GRATUITAS;
+export const gratuitaGravada = (af: string) => af >= '11' && af <= '16';
+
+// Catálogo 08
+export const SISTEMAS_ISC: Record<string, string> = {
+	'01': 'Al valor',
+	'02': 'Monto fijo',
+	'03': 'Precio de venta al público'
+};
+
+export const TASA_ICBPER = '0.50';
+export const TASA_IVAP = '0.04';
+export const FACTOR_ISC_PRECIO_PUBLICO = '0.847';
 
 // Catálogo 09 (motivos soportados en FactuFlow)
 export const MOTIVOS_NC: Record<string, string> = {
@@ -24,21 +57,25 @@ export const MOTIVOS_NC: Record<string, string> = {
 	'07': 'Devolución por ítem',
 	'08': 'Bonificación',
 	'09': 'Disminución en el valor',
-	'10': 'Otros conceptos'
+	'10': 'Otros conceptos',
+	'11': 'Ajustes de operaciones de exportación',
+	'12': 'Ajustes afectos al IVAP',
+	'13': 'Corrección del monto neto pendiente y/o cuotas'
 };
 
 // Catálogo 10 (motivos soportados en FactuFlow)
 export const MOTIVOS_ND: Record<string, string> = {
 	'01': 'Intereses por mora',
 	'02': 'Aumento en el valor',
-	'03': 'Penalidades / otros conceptos'
+	'03': 'Penalidades / otros conceptos',
+	'11': 'Ajustes de operaciones de exportación'
 };
 
 // Catálogo 06
 export const TIPOS_DOC_IDENTIDAD: Record<string, string> = {
 	'6': 'RUC',
 	'1': 'DNI',
-	'0': 'Sin doc. (menor a S/ 700)',
+	'0': 'Sin doc. (< S/ 700) / no domiciliado',
 	'4': 'Carnet de extranjería',
 	'7': 'Pasaporte',
 	A: 'Cédula diplomática'
@@ -215,6 +252,25 @@ export function badgeClassEstado(estado: EstadoCPE | string): string {
 			return 'badge badge-neutral';
 	}
 }
+
+// Etiqueta de la baja de un CPE ACEPTADO: anulado, en proceso o fallida (se puede volver a pedir).
+export function etiquetaBaja(estado: string | undefined): { texto: string; clase: string } | null {
+	switch (estado) {
+		case undefined:
+		case '':
+			return null;
+		case 'ACEPTADO':
+			return { texto: 'ANULADO', clase: 'badge badge-err' };
+		case 'ENCOLADO':
+		case 'ENVIANDO':
+		case 'PENDIENTE':
+			return { texto: 'BAJA EN PROCESO', clase: 'badge badge-warn' };
+		default:
+			return { texto: 'BAJA FALLIDA', clase: 'badge badge-excep' };
+	}
+}
+
+export const PLAZO_BAJA_DIAS = 7;
 
 export function badgeClassEstadoCp(codigo: string): string {
 	switch (codigo) {

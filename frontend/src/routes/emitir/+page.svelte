@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import { api, ApiError, nuevaClaveIdempotencia } from '$lib/api';
 	import {
+		AFECTACIONES_GRATUITAS,
 		AFECTACIONES_IGV,
 		badgeClassEstado,
 		CODIGOS_DETRACCION,
@@ -10,6 +11,7 @@
 		MOTIVOS_NC,
 		MOTIVOS_ND,
 		plazoMaximoDias,
+		SISTEMAS_ISC,
 		TIPOS_COMPROBANTE,
 		TIPOS_DOC_IDENTIDAD,
 		UNIDADES_MEDIDA
@@ -22,6 +24,7 @@
 	import { calcularTotales, distribuirCuotas } from '$lib/totales';
 	import type {
 		AfectacionIGV,
+		AnticipoDTO,
 		CPERequest,
 		CPEResponse,
 		CuotaDTO,
@@ -65,6 +68,8 @@
 			afectacion: '10'
 		}
 	]);
+
+	let anticipos = $state<AnticipoDTO[]>([]);
 
 	let regimen = $state<RegimenEspecial>('ninguno');
 	let detCodigo = $state('037');
@@ -132,7 +137,8 @@
 		descuentoGlobal = req.descuento_global || '0.00';
 		formaPago = req.tipo === '03' ? 'Contado' : req.forma_pago;
 		cuotas = (req.cuotas ?? []).map((q) => ({ ...q }));
-		items = req.items.map((it) => ({ ...it }));
+		items = req.items.map((it) => ({ ...it, isc: it.isc ? { ...it.isc } : undefined }));
+		anticipos = (req.anticipos ?? []).map((a) => ({ ...a }));
 
 		if (req.detraccion) {
 			regimen = 'detraccion';
@@ -190,7 +196,8 @@
 					detraccion: prev.detraccion,
 					retencion: prev.retencion,
 					percepcion: prev.percepcion,
-					referencia: prev.referencia
+					referencia: prev.referencia,
+					anticipos: prev.anticipos
 				});
 			} else {
 				const pending = draftStore.consume();
@@ -312,7 +319,9 @@
 			},
 			items: items.map((it) => ({
 				...it,
-				afectacion: it.afectacion as AfectacionIGV
+				afectacion: it.afectacion as AfectacionIGV,
+				codigo_sunat: it.codigo_sunat?.trim() || undefined,
+				icbper: it.icbper || undefined
 			})),
 			descuento_global: descuentoGlobal || '0.00',
 			forma_pago: tipo === '03' ? 'Contado' : formaPago
@@ -332,6 +341,14 @@
 		} else if (regimen === 'percepcion') {
 			req.percepcion = { codigo: perCodigo, porcentaje: perPorcentaje };
 		}
+		if ((tipo === '01' || tipo === '03') && anticipos.length > 0) {
+			req.anticipos = anticipos.map((a) => ({
+				...a,
+				tipo: tipo === '03' ? '03' : '02',
+				serie: a.serie.trim().toUpperCase(),
+				correlativo: Number(a.correlativo) || 0
+			}));
+		}
 		if (tipo === '07' || tipo === '08') {
 			req.referencia = {
 				tipo: refTipo,
@@ -345,6 +362,18 @@
 	});
 
 	const calculo = $derived(calcularTotales(requestPayload, sessionStore.user?.igv_tasa ?? '0.18'));
+	const esExportacion = $derived(items.length > 0 && items.every((i) => i.afectacion === '40'));
+
+	function alternarISC(it: ItemDTO) {
+		it.isc = it.isc ? undefined : { sistema: '01', tasa: '17', monto_fijo: '0.00', precio_publico: '0.00' };
+	}
+
+	function addAnticipo() {
+		anticipos = [
+			...anticipos,
+			{ tipo: tipo === '03' ? '03' : '02', serie: tipo === '03' ? 'B001' : 'F001', correlativo: 1, valor: '0.00', afectacion: '10' }
+		];
+	}
 
 	function addItem() {
 		items = [
@@ -594,6 +623,11 @@
 										onchange={() => {
 											const dict = tipo === '07' ? MOTIVOS_NC : MOTIVOS_ND;
 											refMotivoDesc = dict[refMotivoCodigo] ?? '';
+											if (tipo === '07' && refMotivoCodigo === '13') {
+												// Solo corrige el cronograma: ítems en 0 y cuotas con el nuevo saldo.
+												formaPago = 'Credito';
+												items = items.map((it) => ({ ...it, valor_unitario: '0', descuento: '0.00', isc: undefined, icbper: false }));
+											}
 										}}
 										class="field-input text-xs"
 									>
@@ -622,7 +656,7 @@
 							<select
 								id="cli-tipo"
 								bind:value={clienteTipoDoc}
-								disabled={tipo === '01'}
+								disabled={tipo === '01' && !esExportacion}
 								class="field-input"
 							>
 								{#each Object.entries(TIPOS_DOC_IDENTIDAD) as [cod, label]}
@@ -711,9 +745,16 @@
 									<div class="sm:col-span-2">
 										<label for={`item-afec-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">Afectación IGV</label>
 										<select id={`item-afec-${idx}`} bind:value={it.afectacion} class="field-input text-xs">
-											{#each Object.entries(AFECTACIONES_IGV) as [cod, desc]}
-												<option value={cod}>{cod} — {desc}</option>
-											{/each}
+											<optgroup label="Onerosas">
+												{#each Object.entries(AFECTACIONES_IGV) as [cod, desc]}
+													<option value={cod}>{cod} — {desc}</option>
+												{/each}
+											</optgroup>
+											<optgroup label="Gratuitas (no suman al total)">
+												{#each Object.entries(AFECTACIONES_GRATUITAS) as [cod, desc]}
+													<option value={cod}>{cod} — {desc}</option>
+												{/each}
+											</optgroup>
 										</select>
 									</div>
 
@@ -740,7 +781,54 @@
 										<label for={`item-desc-lin-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">Descuento línea</label>
 										<input id={`item-desc-lin-${idx}`} type="text" bind:value={it.descuento} class="field-input font-mono-num text-xs" />
 									</div>
+									<div class="sm:col-span-2">
+										<label for={`item-cod-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">
+											Código SUNAT {it.afectacion === '40' ? '(obligatorio)' : '(opcional)'}
+										</label>
+										<input id={`item-cod-${idx}`} type="text" inputmode="numeric" maxlength={8} bind:value={it.codigo_sunat} placeholder="43211503" class="field-input font-mono-num text-xs" />
+									</div>
+									<div class="flex items-end gap-4 sm:col-span-4">
+										<label class="flex items-center gap-1.5 pb-2 text-xs text-[var(--ink-secondary)]">
+											<input type="checkbox" bind:checked={it.icbper} />
+											Bolsa plástica (ICBPER S/ 0.50 c/u)
+										</label>
+										{#if it.afectacion === '10'}
+											<label class="flex items-center gap-1.5 pb-2 text-xs text-[var(--ink-secondary)]">
+												<input type="checkbox" checked={!!it.isc} onchange={() => alternarISC(it)} />
+												Afecto a ISC
+											</label>
+										{/if}
+									</div>
 								</div>
+								{#if it.isc}
+									<div class="grid grid-cols-1 gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 sm:grid-cols-3">
+										<div>
+											<label for={`isc-sis-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">Sistema ISC (Cat. 08)</label>
+											<select id={`isc-sis-${idx}`} bind:value={it.isc.sistema} class="field-input text-xs">
+												{#each Object.entries(SISTEMAS_ISC) as [cod, desc]}
+													<option value={cod}>{cod} — {desc}</option>
+												{/each}
+											</select>
+										</div>
+										{#if it.isc.sistema === '02'}
+											<div>
+												<label for={`isc-mf-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">Monto fijo por unidad</label>
+												<input id={`isc-mf-${idx}`} type="text" bind:value={it.isc.monto_fijo} class="field-input font-mono-num text-xs" />
+											</div>
+										{:else}
+											<div>
+												<label for={`isc-tasa-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">Tasa ISC (%)</label>
+												<input id={`isc-tasa-${idx}`} type="text" bind:value={it.isc.tasa} class="field-input font-mono-num text-xs" />
+											</div>
+										{/if}
+										{#if it.isc.sistema === '03'}
+											<div>
+												<label for={`isc-pvp-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">Precio de venta al público</label>
+												<input id={`isc-pvp-${idx}`} type="text" bind:value={it.isc.precio_publico} class="field-input font-mono-num text-xs" />
+											</div>
+										{/if}
+									</div>
+								{/if}
 							</div>
 						{/each}
 					</div>
@@ -751,6 +839,32 @@
 						</label>
 						<input id="desc-global" type="text" bind:value={descuentoGlobal} class="field-input font-mono-num w-36 text-xs" />
 					</div>
+
+					{#if tipo === '01' || tipo === '03'}
+						<div class="space-y-3 border-t border-[var(--border-subtle)] pt-3">
+							<div class="flex items-center justify-between">
+								<p class="text-xs font-semibold text-[var(--ink-secondary)]">
+									Anticipos a deducir <span class="font-normal text-[var(--ink-muted)]">(valor sin IGV del comprobante de anticipo)</span>
+								</p>
+								<button type="button" class="btn-secondary px-2.5 py-1 text-xs" onclick={addAnticipo}>+ Anticipo</button>
+							</div>
+							{#each anticipos as a, i}
+								<div class="flex flex-wrap items-center gap-2">
+									<input bind:value={a.serie} maxlength={4} aria-label={`Serie anticipo ${i + 1}`} class="field-input font-mono-num w-20 uppercase text-xs" />
+									<input type="number" min={1} bind:value={a.correlativo} aria-label={`Correlativo anticipo ${i + 1}`} class="field-input font-mono-num w-28 text-xs" />
+									<select bind:value={a.afectacion} aria-label={`Afectación anticipo ${i + 1}`} class="field-input w-36 text-xs">
+										<option value="10">10 — Gravado</option>
+										<option value="20">20 — Exonerado</option>
+										<option value="30">30 — Inafecto</option>
+									</select>
+									<input bind:value={a.valor} aria-label={`Valor anticipo ${i + 1}`} class="field-input font-mono-num w-32 text-xs" />
+									<button type="button" class="text-xs text-[#991b1b] hover:underline" onclick={() => (anticipos = anticipos.filter((_, j) => j !== i))}>
+										Quitar
+									</button>
+								</div>
+							{/each}
+						</div>
+					{/if}
 				</section>
 
 				<!-- 4. Moneda, forma de pago y regímenes especiales -->
@@ -764,7 +878,7 @@
 								id="moneda"
 								bind:value={moneda}
 								onchange={() => {
-									if (moneda === 'USD' && (regimen === 'retencion' || regimen === 'percepcion')) {
+									if (moneda === 'USD' && regimen === 'percepcion') {
 										regimen = 'ninguno';
 									}
 								}}
@@ -792,6 +906,7 @@
 										if (formaPago === 'Credito' && cuotas.length === 0) {
 											repartirCuotas(1);
 										}
+										if (formaPago === 'Credito' && regimen === 'percepcion') regimen = 'ninguno';
 									}}
 									class="field-input"
 								>
@@ -867,8 +982,8 @@
 								{#each [
 									{ id: 'ninguno', label: 'Ninguno', disabled: false },
 									{ id: 'detraccion', label: 'Detracción (> S/ 700)', disabled: tipo === '03' },
-									{ id: 'retencion', label: 'Retención IGV (> S/ 700)', disabled: moneda !== 'PEN' },
-									{ id: 'percepcion', label: 'Percepción IGV', disabled: moneda !== 'PEN' }
+									{ id: 'retencion', label: 'Retención IGV (> S/ 700)', disabled: false },
+									{ id: 'percepcion', label: 'Percepción IGV (al contado)', disabled: moneda !== 'PEN' || formaPago === 'Credito' }
 								] as opt}
 									<button
 										type="button"
@@ -975,6 +1090,25 @@
 							<dt class="text-[var(--ink-muted)]">Op. Inafecta</dt>
 							<dd class="font-mono-num">{moneda} {calculo.totales.inafecta}</dd>
 						</div>
+						{#each [
+							{ label: 'Op. Exportación', v: calculo.totales.exportacion },
+							{ label: 'Op. IVAP', v: calculo.totales.base_ivap },
+							{ label: 'IVAP (4%)', v: calculo.totales.ivap },
+							{ label: 'ISC', v: calculo.totales.isc },
+							{ label: 'ICBPER', v: calculo.totales.icbper },
+							{ label: 'Op. Gratuitas (referencial)', v: calculo.totales.gratuita }
+						].filter((f) => Number(f.v) > 0) as f}
+							<div class="flex justify-between">
+								<dt class="text-[var(--ink-muted)]">{f.label}</dt>
+								<dd class="font-mono-num">{moneda} {f.v}</dd>
+							</div>
+						{/each}
+						{#if Number(calculo.totales.anticipos) > 0}
+							<div class="flex justify-between">
+								<dt class="text-[var(--ink-muted)]">Anticipos (con IGV)</dt>
+								<dd class="font-mono-num text-[#991b1b]">- {moneda} {calculo.totales.anticipos}</dd>
+							</div>
+						{/if}
 						{#if Number(calculo.totales.descuento_global) > 0}
 							<div class="flex justify-between">
 								<dt class="text-[var(--ink-muted)]">Descuento global</dt>

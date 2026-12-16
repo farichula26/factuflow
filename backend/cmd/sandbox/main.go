@@ -21,100 +21,9 @@ import (
 	"github.com/farid/factuflow/internal/domain"
 	"github.com/farid/factuflow/internal/provider"
 	"github.com/farid/factuflow/internal/provider/apisunat"
+	"github.com/farid/factuflow/internal/provider/apisunat/casos"
 	"github.com/shopspring/decimal"
 )
-
-func d(s string) decimal.Decimal { return decimal.RequireFromString(s) }
-
-func item(desc, cant, vu, desc2 string, af domain.Afectacion) domain.Item {
-	it := domain.Item{Descripcion: desc, Unidad: "NIU", Cantidad: d(cant), ValorUnitario: d(vu), Afectacion: af}
-	if desc2 != "" {
-		it.Descuento = d(desc2)
-	}
-	return it
-}
-
-var clienteRUC = domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "CLIENTE DE PRUEBA S.A.C."}
-
-var lima = time.FixedZone("PET", -5*3600)
-
-// cuotas arma cuotas que vencen a +30, +60… días de hoy (Lima).
-func cuotas(montos ...string) []domain.Cuota {
-	var cs []domain.Cuota
-	for i, m := range montos {
-		cs = append(cs, domain.Cuota{Numero: i + 1, Monto: d(m), Vencimiento: time.Now().In(lima).AddDate(0, 0, 30*(i+1))})
-	}
-	return cs
-}
-
-func servicio(desc string) []domain.Item {
-	return []domain.Item{item(desc, "1", "1000.00", "", domain.AfectacionGravado)}
-}
-
-// Los mismos casos se reconstruyen en ubl_test.go contra los fixtures.
-var casos = map[string]func() domain.Comprobante{
-	"credito_cuotas": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Credito", Cliente: clienteRUC,
-			Cuotas: cuotas("500.00", "680.00"), Items: servicio("SERVICIO AL CREDITO")}
-	},
-	"detraccion": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Credito", Cliente: clienteRUC,
-			// Cuenta BN ficticia: el sandbox no la valida contra el Banco de la Nación.
-			Detraccion: &domain.Detraccion{Codigo: "037", Porcentaje: d("12"), CuentaBN: "00-000-000000", MedioPago: "001"},
-			Cuotas:     cuotas("500.00", "538.00"), Items: servicio("SERVICIO SUJETO A DETRACCION")}
-	},
-	"retencion": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
-			Retencion: &domain.Retencion{Porcentaje: d("3")}, Items: servicio("SERVICIO SUJETO A RETENCION")}
-	},
-	"percepcion": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
-			Percepcion: &domain.Percepcion{Codigo: "51", Porcentaje: d("2")}, Items: servicio("PRODUCTO SUJETO A PERCEPCION")}
-	},
-	"nota_credito": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoNotaCredito, Serie: "FC01", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
-			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01"},
-			Items:      []domain.Item{item("PRODUCTO A", "2", "100.00", "", domain.AfectacionGravado), item("PRODUCTO B", "1", "50.00", "", domain.AfectacionGravado)}}
-	},
-	"nota_debito": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoNotaDebito, Serie: "FD01", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
-			Referencia: &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 2, MotivoCodigo: "02"},
-			Items:      []domain.Item{item("AUMENTO EN EL VALOR", "1", "10.00", "", domain.AfectacionGravado)}}
-	},
-	"cantidad_fraccional": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
-			Items: []domain.Item{item("PRODUCTO A GRANEL", "2.5", "33.333333", "", domain.AfectacionGravado)}}
-	},
-	"caracteres_xml": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado",
-			Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "A & B <S.A.C.>"},
-			Items:   []domain.Item{item("CAÑO PVC CODO 90°", "1", "10.00", "", domain.AfectacionGravado)}}
-	},
-	"boleta_sin_doc": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoBoleta, Serie: "B001", Moneda: "PEN", FormaPago: "Contado",
-			Cliente: domain.Cliente{TipoDoc: "0", NumDoc: "-", Nombre: "CLIENTES VARIOS"},
-			Items:   []domain.Item{item("VENTA MENOR", "1", "50.00", "", domain.AfectacionGravado)}}
-	},
-	"factura_gravado_simple": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
-			Items: []domain.Item{item("PRODUCTO A", "2", "100.00", "", domain.AfectacionGravado), item("PRODUCTO B", "1", "50.00", "", domain.AfectacionGravado)}}
-	},
-	"boleta_gravado": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoBoleta, Serie: "B001", Moneda: "PEN", FormaPago: "Contado",
-			Cliente: domain.Cliente{TipoDoc: "1", NumDoc: "12345678", Nombre: "CLIENTE BOLETA"},
-			Items:   []domain.Item{item("SERVICIO", "1", "100.00", "", domain.AfectacionGravado)}}
-	},
-	"mixto_descuentos": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "PEN", FormaPago: "Contado", Cliente: clienteRUC,
-			DescuentoGlobal: d("10.00"),
-			Items: []domain.Item{item("GRAVADO CON DESCUENTO", "1", "100.00", "10.00", domain.AfectacionGravado),
-				item("EXONERADO", "1", "100.00", "", domain.AfectacionExonerado), item("INAFECTO", "1", "50.00", "", domain.AfectacionInafecto)}}
-	},
-	"usd": func() domain.Comprobante {
-		return domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Moneda: "USD", TipoCambio: d("3.750"), FormaPago: "Contado",
-			Cliente: clienteRUC, Items: []domain.Item{item("PRODUCTO USD", "2", "50.00", "", domain.AfectacionGravado)}}
-	},
-}
 
 // leerEnv parsea KEY=VALUE de un archivo .env sin exportarlo al proceso.
 func leerEnv(path string) (map[string]string, error) {
@@ -134,12 +43,15 @@ func leerEnv(path string) (map[string]string, error) {
 	return env, sc.Err()
 }
 
+var lima = time.FixedZone("PET", -5*3600)
+
 func main() {
 	caso := flag.String("caso", "factura_gravado_simple", "caso a enviar")
 	dry := flag.Bool("dry", false, "solo imprime el documentBody, sin enviar")
 	fixture := flag.Bool("fixture", false, "si queda ACEPTADO, guarda el body en internal/provider/apisunat/testdata/<caso>.json")
 	numero := flag.Int("numero", 0, "correlativo a usar (0 = lastNumber+1)")
 	envPath := flag.String("env", "../.env", "archivo .env")
+	anular := flag.Bool("anular", false, "si queda ACEPTADO, pide la baja con voidBill y espera su estado final")
 	flag.Parse()
 
 	env, err := leerEnv(*envPath)
@@ -152,10 +64,10 @@ func main() {
 		}
 		return env[k]
 	}
-	build, ok := casos[*caso]
+	build, ok := casos.Casos[*caso]
 	if !ok {
 		var ks []string
-		for k := range casos {
+		for k := range casos.Casos {
 			ks = append(ks, k)
 		}
 		sort.Strings(ks)
@@ -177,12 +89,12 @@ func main() {
 	cl := apisunat.New(baseURL, personaID, token, nil)
 	ctx := context.Background()
 	em := apisunat.Emisor{RUC: get("EMISOR_RUC"), RazonSocial: get("EMISOR_RAZON_SOCIAL"), Direccion: get("EMISOR_DIRECCION"), Ubigeo: get("EMISOR_UBIGEO")}
-	tasa := d("0.18")
+	tasa := decimal.RequireFromString("0.18")
 	if v := get("IGV_TASA"); v != "" {
-		tasa = d(v)
+		tasa = decimal.RequireFromString(v)
 	}
 
-	c := build()
+	c := build(time.Now().In(lima))
 	c.FechaEmision = time.Now().In(lima)
 	c.Correlativo = *numero
 	if *dry && c.Correlativo == 0 {
@@ -253,6 +165,29 @@ func main() {
 		}
 	}
 	fmt.Printf("status=%s\nfaults=%s\nnotes=%s\n", doc.Status, redact(strings.Join(doc.Faults, " | ")), redact(strings.Join(doc.Notes, " | ")))
+	if *anular && doc.Status == provider.Aceptado {
+		vid, err := cl.Void(ctx, id, "ERROR EN EMISION DE PRUEBA")
+		if err != nil {
+			log.Fatalf("voidBill: %s", redact(err.Error()))
+		}
+		fmt.Printf("voidBill → documentId=%s\n", vid)
+		var vd provider.Documento
+		for i := 0; i < 40; i++ {
+			time.Sleep(3 * time.Second)
+			if vd, err = cl.Get(ctx, vid); err != nil {
+				fmt.Printf("getById baja: %s\n", redact(err.Error()))
+				continue
+			}
+			if vd.Status != provider.Pendiente {
+				break
+			}
+		}
+		fmt.Printf("baja status=%s fileName=%s xml=%t cdr=%t\nfaults=%s\nnotes=%s\n", vd.Status, vd.FileName, vd.XMLURL != "", vd.CDRURL != "",
+			redact(strings.Join(vd.Faults, " | ")), redact(strings.Join(vd.Notes, " | ")))
+		if od, err := cl.Get(ctx, id); err == nil {
+			fmt.Printf("original tras baja: status=%s\n", od.Status)
+		}
+	}
 	if *fixture && doc.Status == provider.Aceptado {
 		out := filepath.Join("internal", "provider", "apisunat", "testdata", *caso+".json")
 		if err := os.WriteFile(out, pretty.Bytes(), 0o644); err != nil {

@@ -25,6 +25,8 @@ type ImpresionDTO struct {
 	CorreoEnmascarado string      `json:"correo_enmascarado,omitempty"`
 	// Notas de crédito/débito: número del comprobante que modifican (el motivo va en comprobante.referencia).
 	DocumentoModificado string `json:"documento_modificado,omitempty"`
+	// Leyendas del Catálogo 52 que la representación impresa debe mostrar (las mismas del UBL).
+	Leyendas []string `json:"leyendas,omitempty"`
 }
 
 type EmisorDTO struct {
@@ -51,7 +53,22 @@ func (s *Server) impresion(c domain.Comprobante, t domain.Totales) ImpresionDTO 
 		Leyenda:             "Representación impresa de la " + strings.ToLower(nombre) + ". Consulte su validez en sunat.gob.pe",
 		CorreoEnmascarado:   enmascararCorreo(c.Cliente.Email),
 		DocumentoModificado: documentoModificado(c),
+		Leyendas:            leyendas(c),
 	}
+}
+
+func leyendas(c domain.Comprobante) []string {
+	var l []string
+	if c.TodoGratuito() {
+		l = append(l, "TRANSFERENCIA GRATUITA DE UN BIEN Y/O SERVICIO PRESTADO GRATUITAMENTE")
+	}
+	if c.EsIVAP() {
+		l = append(l, "Operación sujeta al IVAP")
+	}
+	if c.EsExportacion() {
+		l = append(l, "Exportación de bienes: operación no gravada con el IGV")
+	}
+	return l
 }
 
 func documentoModificado(c domain.Comprobante) string {
@@ -68,7 +85,14 @@ func (s *Server) impresionCPE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.impresion(c, t))
+	imp := s.impresion(c, t)
+	b, err := s.Repo.ObtenerBaja(r.Context(), c.ID)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	imp.Comprobante.Baja = bajaDTO(b) // sello ANULADO cuando la baja quedó aceptada
+	writeJSON(w, http.StatusOK, imp)
 }
 
 // qrTexto arma el contenido del QR de la representación impresa: RUC|TIPO|SERIE|NUMERO|IGV|TOTAL|FECHA|TIPODOC|NUMDOC|[DIGEST|].

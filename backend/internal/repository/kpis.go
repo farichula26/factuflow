@@ -24,10 +24,12 @@ type KPIs struct {
 
 // KPIs resume los CPE con fecha_emision en [desde, hasta] (las Notas de Crédito 07 restan en importes).
 func (r *Repo) KPIs(ctx context.Context, desde, hasta time.Time) (KPIs, error) {
-	rows, err := r.Pool.Query(ctx, `SELECT estado, moneda, fecha_emision, count(*),
+	// Un CPE con baja ACEPTADA cuenta como ANULADO: sigue ACEPTADO para SUNAT, pero ya no suma ventas.
+	rows, err := r.Pool.Query(ctx, `SELECT CASE WHEN b.comprobante_id IS NULL THEN c.estado ELSE 'ANULADO' END, moneda, fecha_emision, count(*),
 		sum(CASE WHEN tipo='07' THEN -total ELSE total END),
 		sum(round((CASE WHEN tipo='07' THEN -total ELSE total END)*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2))
-		FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1,2,3 ORDER BY 3`, desde, hasta)
+		FROM comprobantes c LEFT JOIN bajas b ON b.comprobante_id=c.id AND b.estado='ACEPTADO'
+		WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1,2,3 ORDER BY 3`, desde, hasta)
 	if err != nil {
 		return KPIs{}, fmt.Errorf("kpis: %w", err)
 	}

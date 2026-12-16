@@ -4,13 +4,14 @@ package kafka
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
 // Envelope es el mensaje que viaja por cpe.emit / cpe.retry.* / cpe.dlq.
 type Envelope struct {
 	ComprobanteID string     `json:"comprobante_id"`
-	Op            string     `json:"op"` // "send" | "poll"
+	Op            string     `json:"op"` // "send" | "poll" | "void_send" | "void_poll"
 	Attempt       int        `json:"attempt"`
 	NotBefore     time.Time  `json:"not_before"`
 	FirstPollAt   *time.Time `json:"first_poll_at,omitempty"`
@@ -38,7 +39,7 @@ func (l Ladder) After(env Envelope, now time.Time, lastErr string) Next {
 	env.LastError = lastErr
 	last := len(l.Topics) - 1
 	var tier int
-	if env.Op == "poll" {
+	if esPoll(env.Op) {
 		if env.FirstPollAt != nil && now.Sub(*env.FirstPollAt) > l.MaxPoll {
 			return Next{Topic: l.DLQ, Env: env}
 		}
@@ -58,7 +59,7 @@ func (l Ladder) After(env Envelope, now time.Time, lastErr string) Next {
 func (l Ladder) nivel(env Envelope) string {
 	last := len(l.Delays) - 1
 	i := min(env.Attempt, last)
-	if env.Op != "poll" {
+	if !esPoll(env.Op) {
 		if env.Attempt == 0 {
 			return "emit"
 		}
@@ -72,6 +73,17 @@ func (l Ladder) nivel(env Envelope) string {
 		return fmt.Sprintf("%dm", d/time.Minute)
 	}
 	return d.String()
+}
+
+func esPoll(op string) bool { return strings.HasSuffix(op, "poll") }
+
+// esBaja: la operación es de la comunicación de baja del comprobante, no de su envío.
+func esBaja(op string) bool { return strings.HasPrefix(op, "void_") }
+
+// PayloadBaja es el mensaje de outbox que inicia la baja (voidBill) de un comprobante.
+func PayloadBaja(id string) []byte {
+	b, _ := json.Marshal(Envelope{ComprobanteID: id, Op: "void_send"})
+	return b
 }
 
 // PayloadEnvio es el mensaje de outbox para (re)encolar un envío: Envelope{op "send", attempt 0}.

@@ -178,4 +178,25 @@ func TestArchiveOneDobleCopiaYDigest(t *testing.T) {
 	if b, err := os.ReadFile(diskCDR); err != nil || !bytes.Equal(b, cdrZIP) {
 		t.Fatalf("cdr disco = %v", err)
 	}
+
+	// La comunicación de baja aceptada se respalda igual, con sufijo -baja.
+	if err := r.SolicitarBaja(ctx, created.ID, "Error en el precio", "fn", "cpe.emit", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.TransicionarBaja(ctx, created.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado,
+		repository.Cambios{XMLURL: &xmlURL, CDRURL: &cdrURL, ArchivosEstado: &pend}, repository.Intento{Op: "baja_poll"}); err != nil {
+		t.Fatal(err)
+	}
+	w.Sweep(ctx)
+	if b, err := r.ObtenerBaja(ctx, created.ID); err != nil || b.ArchivosEstado != "ARCHIVADO" {
+		t.Fatalf("baja = %+v %v", b, err)
+	}
+	if a, err := r.ObtenerArchivoBaja(ctx, created.ID); err != nil || !bytes.Equal(a.CDRBytes, cdrZIP) {
+		t.Fatalf("archivo baja = %+v %v", a, err)
+	}
+	for _, f := range []string{"20100070970-01-F001-00000001-baja.xml", "R-20100070970-01-F001-00000001-baja.zip"} {
+		if _, err := os.Stat(filepath.Join(dir, "2026", "12", "11", f)); err != nil {
+			t.Fatalf("%s en disco: %v", f, err)
+		}
+	}
 }

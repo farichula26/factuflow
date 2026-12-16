@@ -79,11 +79,13 @@ func (r *Repo) serie(ctx context.Context, desde, hasta time.Time, trunc string) 
 	rows, err := r.Pool.Query(ctx, `WITH p AS (
 			SELECT generate_series(date_trunc($3, $1::date::timestamp), $2::date::timestamp, ('1 ' || $3)::interval)::date AS inicio),
 		c AS (SELECT date_trunc($3, fecha_emision::timestamp)::date AS inicio, count(*) AS n,
-			count(*) FILTER (WHERE estado='ACEPTADO') AS ac, count(*) FILTER (WHERE estado='RECHAZADO') AS re,
-			count(*) FILTER (WHERE estado='ERROR') AS er, count(*) FILTER (WHERE estado='EXCEPCION') AS ex,
-			count(*) FILTER (WHERE estado='DLQ') AS dl, count(*) FILTER (WHERE estado IN ('ENCOLADO','ENVIANDO','PENDIENTE')) AS pr,
-			sum(round((CASE WHEN tipo='07' THEN -total ELSE total END)*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2)) FILTER (WHERE estado='ACEPTADO') AS imp
-			FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1)
+			count(*) FILTER (WHERE c.estado='ACEPTADO') AS ac, count(*) FILTER (WHERE c.estado='RECHAZADO') AS re,
+			count(*) FILTER (WHERE c.estado='ERROR') AS er, count(*) FILTER (WHERE c.estado='EXCEPCION') AS ex,
+			count(*) FILTER (WHERE c.estado='DLQ') AS dl, count(*) FILTER (WHERE c.estado IN ('ENCOLADO','ENVIANDO','PENDIENTE')) AS pr,
+			sum(round((CASE WHEN tipo='07' THEN -total ELSE total END)*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2))
+				FILTER (WHERE c.estado='ACEPTADO' AND b.comprobante_id IS NULL) AS imp
+			FROM comprobantes c LEFT JOIN bajas b ON b.comprobante_id=c.id AND b.estado='ACEPTADO'
+			WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1)
 		SELECT p.inicio, COALESCE(n,0), COALESCE(ac,0), COALESCE(re,0), COALESCE(er,0), COALESCE(ex,0), COALESCE(dl,0), COALESCE(pr,0), COALESCE(imp,0)
 		FROM p LEFT JOIN c USING (inicio) ORDER BY 1`, desde, hasta, trunc)
 	if err != nil {

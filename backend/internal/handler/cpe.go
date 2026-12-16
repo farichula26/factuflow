@@ -118,6 +118,36 @@ func (s *Server) editarCPE(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "file_name": fn, "estado": domain.EstadoEncolado, "totales": totalesDTO(t)})
 }
 
+type anularRequest struct {
+	Motivo string `json:"motivo"`
+}
+
+// anularCPE: POST /api/cpe/{id}/anular encola la comunicación de baja (voidBill) de un CPE ACEPTADO.
+func (s *Server) anularCPE(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req anularRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	c, _, err := s.Repo.Obtener(r.Context(), id)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	motivo := strings.TrimSpace(req.Motivo)
+	if err := domain.ValidarAnulacion(c, motivo, s.hoy()); err != nil {
+		writeErr(w, r, errCampo{"motivo", err.Error()})
+		return
+	}
+	fn := domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo)
+	if err := s.Repo.SolicitarBaja(r.Context(), id, motivo, fn, topicEmit, kafka.PayloadBaja(id)); err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	s.Hub.Publish(kafka.Evento{ComprobanteID: id, FileName: fn, Estado: c.Estado, Detalle: "baja ENCOLADO: solicitada", At: time.Now()})
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "file_name": fn, "estado_baja": domain.EstadoEncolado})
+}
+
 func (s *Server) reenviarCPE(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	c, _, err := s.Repo.Obtener(r.Context(), id)
@@ -176,6 +206,12 @@ func (s *Server) obtenerCPE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := s.detalle(c, t, intentos)
+	b, err := s.Repo.ObtenerBaja(r.Context(), id)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	d.Baja = bajaDTO(b)
 	if len(intentos) > 0 {
 		// La cola se pausa sin gastar intentos: las caídas que vivió el caso explican esa espera en su línea de tiempo.
 		ahora, desde := time.Now(), intentos[0].CreatedAt
@@ -252,7 +288,7 @@ func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 		items[i] = s.resumen(c.Comprobante)
 		total := Monto(c.Total)
 		items[i].Total = &total
-		items[i].Reprocesos = c.Reprocesos
+		items[i].Reprocesos, items[i].EstadoBaja = c.Reprocesos, c.EstadoBaja
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 }
@@ -311,7 +347,8 @@ func (s *Server) pdfCPE(w http.ResponseWriter, r *http.Request) {
 }
 
 // archivoCPE sirve XML o CDR en cascada: PostgreSQL → Disco local → Proxy HTTP APISUNAT (con guarda SSRF).
-func (s *Server) archivoCPE(cual string) http.HandlerFunc {
+// archivoCPE sirve el XML o CDR del comprobante (o, con baja, los de su comunicación de baja): PG → disco → APISUNAT.
+func (s *Server) archivoCPE(cual string, baja bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, _, err := s.Repo.Obtener(r.Context(), chi.URLParam(r, "id"))
 		if err != nil {
@@ -319,6 +356,20 @@ func (s *Server) archivoCPE(cual string) http.HandlerFunc {
 			return
 		}
 		baseFn := domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo)
+		obtenerArchivo := s.Repo.ObtenerArchivoComprobante
+		if baja {
+			b, err := s.Repo.ObtenerBaja(r.Context(), c.ID)
+			if err == nil && b == nil {
+				err = fmt.Errorf("el comprobante no tiene baja: %w", domain.ErrNoEncontrado)
+			}
+			if err != nil {
+				writeErr(w, r, err)
+				return
+			}
+			baseFn += "-baja"
+			c.XMLURL, c.CDRURL = b.XMLURL, b.CDRURL
+			obtenerArchivo = s.Repo.ObtenerArchivoBaja
+		}
 		prefijo := ""
 		if cual == "cdr" {
 			prefijo = "R-"
@@ -332,7 +383,7 @@ func (s *Server) archivoCPE(cual string) http.HandlerFunc {
 		}
 
 		// Nivel 1: PostgreSQL
-		arch, err := s.Repo.ObtenerArchivoComprobante(r.Context(), c.ID)
+		arch, err := obtenerArchivo(r.Context(), c.ID)
 		if err != nil {
 			slog.Warn("leer archivo pg", "comprobante_id", c.ID, "err", err)
 		}

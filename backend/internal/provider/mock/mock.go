@@ -31,6 +31,20 @@ func New() *Mock {
 	return &Mock{Docs: map[string]provider.Documento{}, LastNumbers: map[string]int{}}
 }
 
+// SetCaido cambia Caido con el lock: los consumidores lo leen desde sus workers.
+func (m *Mock) SetCaido(v bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Caido = v
+}
+
+// NumSends cuenta los Send recibidos, con el lock.
+func (m *Mock) NumSends() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.Sends)
+}
+
 func (m *Mock) Send(_ context.Context, fileName string, _ []byte, _ string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -94,6 +108,23 @@ func (m *Mock) FindBySerieNumero(_ context.Context, tipo, serie string, numero i
 		}
 	}
 	return nil, nil
+}
+
+func (m *Mock) Void(_ context.Context, documentID, _ string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Caido {
+		return "", caido()
+	}
+	orig, ok := m.Docs[documentID]
+	if !ok || orig.Status != provider.Aceptado && orig.Status != provider.Pendiente {
+		return "", &provider.RejectedError{HTTPStatus: 400, Detail: "mock: documento no anulable"}
+	}
+	orig.Status = provider.Baja
+	m.Docs[documentID] = orig
+	id := "mock-" + strconv.Itoa(len(m.Docs)+1)
+	m.Docs[id] = provider.Documento{ID: id, Status: provider.Pendiente, FileName: "baja-de-" + orig.FileName}
+	return id, nil
 }
 
 func (m *Mock) PDF(context.Context, string, string, string) (io.ReadCloser, error) {

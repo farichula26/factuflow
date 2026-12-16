@@ -224,6 +224,49 @@ func TestCrearYObtenerRoundTrip(t *testing.T) {
 
 // El documentBody se envía tal cual a APISUNAT y el orden de claves es la secuencia UBL: jsonb lo reordenaba
 // (claves cortas primero) y SUNAT respondía 0306 "No se puede leer (parsear) el archivo XML".
+// Los campos de la Etapa 4 (ICBPER, ISC, código SUNAT, gratuitas, anticipos) vuelven tal cual de la BD.
+func TestCrearYObtenerTributosEtapa4(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	bolsa := domain.Item{Descripcion: "Bolsa", Unidad: "NIU", Cantidad: d("3"), ValorUnitario: d("0.10"), Afectacion: domain.AfectacionGravado,
+		ICBPER: true, CodigoSUNAT: "24111503"}
+	cerveza := domain.Item{Descripcion: "Cerveza", Unidad: "NIU", Cantidad: d("2"), ValorUnitario: d("50"), Afectacion: domain.AfectacionGravado,
+		ISC: &domain.ISC{Sistema: "02", MontoFijo: d("2")}}
+	regalo := domain.Item{Descripcion: "Regalo", Unidad: "NIU", Cantidad: d("1"), ValorUnitario: d("20"), Afectacion: "15"}
+	c := domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", FechaEmision: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), Moneda: "PEN",
+		Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100070970", Nombre: "ACME SAC"}, FormaPago: "Contado",
+		Items:     []domain.Item{bolsa, cerveza, regalo},
+		Anticipos: []domain.Anticipo{{Tipo: "02", Serie: "F001", Correlativo: 9, Valor: d("10"), Afectacion: domain.AfectacionGravado}}}
+	tot, err := c.Validar(d("0.18"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, gt, err := r.Obtener(context.Background(), out.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Anticipos; len(a) != 1 || a[0].Tipo != "02" || a[0].Correlativo != 9 || a[0].Afectacion != "10" || !a[0].Valor.Equal(d("10")) {
+		t.Fatalf("anticipos = %+v", got.Anticipos)
+	}
+	if !got.Items[0].ICBPER || got.Items[0].CodigoSUNAT != "24111503" || got.Items[1].ISC == nil || !got.Items[1].ISC.MontoFijo.Equal(d("2")) {
+		t.Fatalf("ítems = %+v", got.Items)
+	}
+	for k, par := range map[string][2]decimal.Decimal{
+		"ICBPER": {gt.ICBPER, tot.ICBPER}, "ISC": {gt.ISC, tot.ISC}, "BaseISC": {gt.BaseISC, tot.BaseISC},
+		"Gratuita": {gt.Gratuita, tot.Gratuita}, "IGVGratuita": {gt.IGVGratuita, tot.IGVGratuita},
+		"Anticipos": {gt.Anticipos, tot.Anticipos}, "Total": {gt.Total, tot.Total},
+		"L0ICBPER": {gt.Lineas[0].MontoICBPER, tot.Lineas[0].MontoICBPER}, "L1ISC": {gt.Lineas[1].MontoISC, tot.Lineas[1].MontoISC},
+		"L1Total": {gt.Lineas[1].Total, tot.Lineas[1].Total}, "L2Total": {gt.Lineas[2].Total, tot.Lineas[2].Total},
+	} {
+		if !par[0].Equal(par[1]) {
+			t.Errorf("%s = %s, want %s", k, par[0], par[1])
+		}
+	}
+}
+
 func TestDocumentBodyConservaOrdenDeClaves(t *testing.T) {
 	r, pool := nuevoRepo(t)
 	ctx := context.Background()

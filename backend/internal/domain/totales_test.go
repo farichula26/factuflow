@@ -74,6 +74,51 @@ func TestCalcular(t *testing.T) {
 			c.Percepcion = &Percepcion{Codigo: "51", Porcentaje: d("2")}
 			return c
 		}(), map[string]string{"Percepcion": "23.6", "TotalConPercepcion": "1203.6", "NetoPendiente": "1203.6"}},
+		{"gratuita_total", base(it("1", "100", "11"), it("2", "50", "21")),
+			map[string]string{"Gratuita": "200", "IGVGratuita": "18", "Total": "0", "L0PU": "100", "L0Total": "0", "L0IGV": "18", "L1IGV": "0"}},
+		{"bonificacion", base(it("2", "100", g), it("1", "50", "15")),
+			map[string]string{"Gravada": "200", "IGV": "36", "Total": "236", "Gratuita": "50", "IGVGratuita": "9"}},
+		{"icbper", func() Comprobante {
+			bolsa := it("3", "0.10", g)
+			bolsa.ICBPER = true
+			return base(it("1", "100", g), bolsa)
+		}(), map[string]string{"Gravada": "100.30", "IGV": "18.05", "ICBPER": "1.50", "Total": "119.85", "L1PU": "0.1166666667", "L1Total": "1.85"}},
+		{"exportacion", base(it("2", "500", AfectacionExportacion)),
+			map[string]string{"Exportacion": "1000", "IGV": "0", "Total": "1000", "L0PU": "500"}},
+		{"ivap", base(it("10", "100", AfectacionIVAP)),
+			map[string]string{"BaseIVAP": "1000", "IVAP": "40", "Total": "1040", "L0PU": "104", "L0IGV": "40"}},
+		{"ivap_descuento_global", func() Comprobante {
+			c := base(it("10", "100", AfectacionIVAP))
+			c.DescuentoGlobal = d("100")
+			return c
+		}(), map[string]string{"IVAP": "36", "Total": "936"}},
+		{"isc_al_valor", func() Comprobante {
+			i := it("1", "100", g)
+			i.ISC = &ISC{Sistema: "01", Tasa: d("10")}
+			return base(i)
+		}(), map[string]string{"ISC": "10", "BaseISC": "100", "IGV": "19.80", "Total": "129.80", "L0PU": "129.8"}},
+		{"isc_monto_fijo", func() Comprobante {
+			i := it("2", "100", g)
+			i.ISC = &ISC{Sistema: "02", MontoFijo: d("1.50")}
+			return base(i)
+		}(), map[string]string{"ISC": "3", "BaseISC": "200", "IGV": "36.54", "Total": "239.54"}},
+		{"isc_precio_publico", func() Comprobante {
+			i := it("1", "100", g)
+			i.ISC = &ISC{Sistema: "03", Tasa: d("10"), PrecioPublico: d("150")}
+			return base(i)
+		}(), map[string]string{"BaseISC": "127.05", "ISC": "12.71", "IGV": "20.29", "Total": "133"}},
+		{"anticipo_gravado", func() Comprobante {
+			c := base(it("1", "1000", g))
+			c.Anticipos = []Anticipo{{Tipo: "02", Serie: "F001", Correlativo: 9, Valor: d("200"), Afectacion: g}}
+			return c
+		}(), map[string]string{"Gravada": "1000", "IGV": "144", "Anticipos": "236", "Total": "944"}},
+		{"nota_credito_13", func() Comprobante {
+			c := base(it("1", "0", g))
+			c.Tipo, c.Serie, c.FormaPago = TipoNotaCredito, "FC01", "Credito"
+			c.Referencia = &Referencia{Tipo: TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "13"}
+			c.Cuotas = []Cuota{{Numero: 1, Monto: d("500")}, {Numero: 2, Monto: d("300")}}
+			return c
+		}(), map[string]string{"Total": "0", "IGV": "0", "NetoPendiente": "800", "L0PU": "0"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,6 +132,13 @@ func TestCalcular(t *testing.T) {
 				"Percepcion": tot.Percepcion, "TotalConPercepcion": tot.TotalConPercepcion,
 				"NetoPendiente": tot.NetoPendiente,
 				"L0PU":          tot.Lineas[0].PrecioUnitario, "L0VV": tot.Lineas[0].ValorVenta,
+				"L0Total": tot.Lineas[0].Total, "L0IGV": tot.Lineas[0].IGV,
+				"Gratuita": tot.Gratuita, "IGVGratuita": tot.IGVGratuita, "Exportacion": tot.Exportacion,
+				"BaseIVAP": tot.BaseIVAP, "IVAP": tot.IVAP, "ICBPER": tot.ICBPER, "ISC": tot.ISC, "BaseISC": tot.BaseISC,
+				"Anticipos": tot.Anticipos,
+			}
+			if len(tot.Lineas) > 1 {
+				got["L1PU"], got["L1Total"], got["L1IGV"] = tot.Lineas[1].PrecioUnitario, tot.Lineas[1].Total, tot.Lineas[1].IGV
 			}
 			for k, w := range tc.want {
 				if !got[k].Equal(d(w)) {
@@ -174,6 +226,26 @@ func TestValidar(t *testing.T) {
 		}, "x", "factor UBL"},
 		{"cantidad_fraccional_precio_unitario_10dec", func(c *Comprobante) {
 			c.Items = []Item{it("1.5", "50", g)}
+		}, "", ""},
+		{"transferencia_gratuita_total_cero", func(c *Comprobante) { c.Items = []Item{it("1", "100", "13")} }, "", ""},
+		{"nota_credito_13_ok", func(c *Comprobante) {
+			c.Tipo, c.Serie, c.FormaPago = TipoNotaCredito, "FC01", "Credito"
+			c.Referencia = &Referencia{Tipo: TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "13"}
+			c.Items = []Item{it("1", "0", g)}
+			c.Cuotas = []Cuota{{1, d("800"), fecha.AddDate(0, 0, 30)}}
+		}, "", ""},
+		{"nota_credito_13_con_valor", func(c *Comprobante) {
+			c.Tipo, c.Serie, c.FormaPago = TipoNotaCredito, "FC01", "Credito"
+			c.Referencia = &Referencia{Tipo: TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "13"}
+			c.Cuotas = []Cuota{{1, d("118"), fecha.AddDate(0, 0, 30)}}
+		}, "x", "3315"},
+		{"anticipo_excede_base", func(c *Comprobante) {
+			c.Anticipos = []Anticipo{{Tipo: "02", Serie: "F001", Correlativo: 9, Valor: d("150"), Afectacion: g}}
+		}, "x", "exceden esa base"},
+		{"retencion_usd_umbral_en_soles", func(c *Comprobante) {
+			c.Moneda, c.TipoCambio = "USD", d("3.75")
+			c.Items = []Item{it("1", "200", g)} // 236 USD = 885 PEN > 700
+			c.Retencion = &Retencion{Porcentaje: d("3")}
 		}, "", ""},
 	}
 	for _, tc := range tests {

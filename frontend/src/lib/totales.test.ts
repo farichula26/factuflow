@@ -115,3 +115,129 @@ test('validarRUC, plazo máximo 2108, precio 10 decimales e IGV suma de líneas'
 	// Suma exacta de IGVs: 15.00 + 1.80 + 1.80 = 18.60
 	assert.equal(ok.totales.igv, '18.60');
 });
+
+// Espejo de domain/totales_test.go: mismos montos que el backend.
+function con(items: Partial<CPERequest['items'][number]>[], extra: Partial<CPERequest> = {}): CPERequest {
+	const base = facturaBase();
+	return {
+		...base,
+		...extra,
+		items: items.map((i) => ({ ...base.items[0], unidad: 'NIU', ...i }))
+	};
+}
+
+test('gratuitas: no suman al total y llevan IGV referencial solo en 11–16', () => {
+	const r = calcularTotales(
+		con([
+			{ cantidad: '1', valor_unitario: '100', afectacion: '11' },
+			{ cantidad: '2', valor_unitario: '50', afectacion: '21' }
+		])
+	);
+	assert.deepEqual(r.errores, []);
+	assert.equal(r.totales.gratuita, '200.00');
+	assert.equal(r.totales.igv_gratuita, '18.00');
+	assert.equal(r.totales.total, '0.00');
+	assert.equal(r.totales.lineas?.[0].precio_unitario, '100.00');
+	assert.equal(r.totales.lineas?.[0].total, '0.00');
+});
+
+test('bonificación junto a ítems onerosos', () => {
+	const r = calcularTotales(
+		con([
+			{ cantidad: '2', valor_unitario: '100', afectacion: '10' },
+			{ cantidad: '1', valor_unitario: '50', afectacion: '15' }
+		])
+	);
+	assert.equal(r.totales.total, '236.00');
+	assert.equal(r.totales.igv_gratuita, '9.00');
+});
+
+test('ICBPER: S/ 0.50 por bolsa fuera del precio unitario', () => {
+	const r = calcularTotales(
+		con([
+			{ cantidad: '1', valor_unitario: '100', afectacion: '10' },
+			{ cantidad: '3', valor_unitario: '0.10', afectacion: '10', icbper: true }
+		])
+	);
+	assert.deepEqual(r.errores, []);
+	assert.equal(r.totales.icbper, '1.50');
+	assert.equal(r.totales.igv, '18.05');
+	assert.equal(r.totales.total, '119.85');
+	assert.equal(r.totales.lineas?.[1].precio_unitario, '0.1166666667');
+	assert.equal(r.totales.lineas?.[1].total, '1.85');
+});
+
+test('exportación: sin IGV, admite cliente sin RUC con código SUNAT', () => {
+	const r = calcularTotales(
+		con([{ cantidad: '2', valor_unitario: '500', afectacion: '40', codigo_sunat: '43211503' }], {
+			moneda: 'USD',
+			tipo_cambio: '3.75',
+			cliente: { tipo_doc: '0', num_doc: '-', nombre: 'FOREIGN CUSTOMER INC' }
+		})
+	);
+	assert.deepEqual(r.errores, []);
+	assert.equal(r.totales.exportacion, '1000.00');
+	assert.equal(r.totales.total, '1000.00');
+});
+
+test('IVAP 4 % y descuento global sobre su base', () => {
+	const r = calcularTotales(con([{ cantidad: '10', valor_unitario: '100', afectacion: '17' }], { descuento_global: '100' }));
+	assert.deepEqual(r.errores, []);
+	assert.equal(r.totales.ivap, '36.00');
+	assert.equal(r.totales.total, '936.00');
+});
+
+test('ISC: los tres sistemas integran la base del IGV', () => {
+	const casos: [CPERequest['items'][number]['isc'], string, string, string][] = [
+		[{ sistema: '01', tasa: '10', monto_fijo: '0', precio_publico: '0' }, '1', '10.00', '129.80'],
+		[{ sistema: '02', tasa: '0', monto_fijo: '1.50', precio_publico: '0' }, '2', '3.00', '239.54'],
+		[{ sistema: '03', tasa: '10', monto_fijo: '0', precio_publico: '150' }, '1', '12.71', '133.00']
+	];
+	for (const [isc, cantidad, monto, total] of casos) {
+		const r = calcularTotales(con([{ cantidad, valor_unitario: '100', afectacion: '10', isc }]));
+		assert.equal(r.totales.isc, monto, isc?.sistema);
+		assert.equal(r.totales.total, total, isc?.sistema);
+	}
+});
+
+test('anticipo gravado se deduce de la base y del IGV', () => {
+	const r = calcularTotales(
+		con([{ cantidad: '1', valor_unitario: '1000', afectacion: '10' }], {
+			anticipos: [{ tipo: '02', serie: 'F001', correlativo: 9, valor: '200', afectacion: '10' }]
+		})
+	);
+	assert.deepEqual(r.errores, []);
+	assert.equal(r.totales.igv, '144.00');
+	assert.equal(r.totales.anticipos, '236.00');
+	assert.equal(r.totales.total, '944.00');
+});
+
+test('NC 13: total 0 y neto pendiente = suma de cuotas', () => {
+	const r = calcularTotales(
+		con([{ cantidad: '1', valor_unitario: '0', afectacion: '10' }], {
+			tipo: '07',
+			serie: 'FC01',
+			forma_pago: 'Credito',
+			referencia: { tipo: '01', serie: 'F001', correlativo: 1, motivo_codigo: '13', motivo_desc: 'Nuevo cronograma' },
+			cuotas: [
+				{ numero: 1, monto: '500', vencimiento: '2099-01-01' },
+				{ numero: 2, monto: '300', vencimiento: '2099-02-01' }
+			]
+		})
+	);
+	assert.deepEqual(r.errores, []);
+	assert.equal(r.totales.total, '0.00');
+	assert.equal(r.totales.neto_pendiente, '800.00');
+});
+
+test('retención en USD usa el umbral en soles', () => {
+	const r = calcularTotales(
+		con([{ cantidad: '1', valor_unitario: '200', afectacion: '10' }], {
+			moneda: 'USD',
+			tipo_cambio: '3.75',
+			retencion: { porcentaje: '3' }
+		})
+	);
+	assert.deepEqual(r.errores, []);
+	assert.equal(r.totales.retencion, '7.08');
+});

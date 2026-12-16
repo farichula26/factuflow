@@ -454,3 +454,57 @@ func TestDescargaLocalCascadaSinProxy(t *testing.T) {
 		t.Fatalf("descargas locales no deben tocar APISUNAT, salientes=%d", salientes.Load())
 	}
 }
+
+func TestAnularCPE(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ctx := context.Background()
+	rec := do(t, s, http.MethodPost, "/api/cpe", factura, ck)
+	var out struct {
+		ID       string `json:"id"`
+		FileName string `json:"file_name"`
+	}
+	decode(t, rec, &out)
+	anular := func(motivo string) int {
+		return do(t, s, http.MethodPost, "/api/cpe/"+out.ID+"/anular", `{"motivo":"`+motivo+`"}`, ck).Code
+	}
+	if c := anular("Error en el precio"); c != http.StatusUnprocessableEntity {
+		t.Fatalf("anular un CPE ENCOLADO = %d", c)
+	}
+	if _, err := s.Repo.Pool.Exec(ctx, `UPDATE comprobantes SET estado='ACEPTADO', provider_document_id='doc-1' WHERE id=$1`, out.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c := anular("ab"); c != http.StatusUnprocessableEntity {
+		t.Fatalf("motivo corto = %d", c)
+	}
+	if c := anular("Error en el precio"); c != http.StatusAccepted {
+		t.Fatalf("anular = %d", c)
+	}
+	var n int
+	if err := s.Repo.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE key=$1 AND payload->>'op'='void_send'`, out.FileName).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("outbox de baja = %d %v", n, err)
+	}
+	if c := anular("Error en el precio"); c != http.StatusConflict {
+		t.Fatalf("baja repetida = %d", c)
+	}
+	rec = do(t, s, http.MethodGet, "/api/cpe/"+out.ID, "", ck)
+	var det struct {
+		Estado string
+		Baja   *struct{ Estado, Motivo string }
+	}
+	decode(t, rec, &det)
+	if det.Estado != "ACEPTADO" || det.Baja == nil || det.Baja.Estado != "ENCOLADO" || det.Baja.Motivo != "Error en el precio" {
+		t.Fatalf("detalle = %s", rec.Body)
+	}
+	if c := do(t, s, http.MethodGet, "/api/cpe/"+out.ID+"/baja/xml", "", ck).Code; c != http.StatusConflict {
+		t.Fatalf("xml de baja aún sin archivo = %d", c)
+	}
+	// Fuera del plazo de 7 días ya no se puede anular.
+	s.Hoy = func() time.Time { return time.Date(2026, 12, 17, 0, 0, 0, 0, lima) }
+	if _, err := s.Repo.Pool.Exec(ctx, `UPDATE bajas SET estado='RECHAZADO' WHERE comprobante_id=$1`, out.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c := anular("Error en el precio"); c != http.StatusUnprocessableEntity {
+		t.Fatalf("fuera de plazo = %d", c)
+	}
+}

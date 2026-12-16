@@ -1,5 +1,10 @@
 export type TipoComprobante = '01' | '03' | '07' | '08';
-export type AfectacionIGV = '10' | '20' | '30';
+// Catálogo 07 completo: 10/17/20/30/40 onerosas; 11–16, 21, 31–36 gratuitas (retiros y bonificaciones).
+export type AfectacionIGV =
+	| '10' | '11' | '12' | '13' | '14' | '15' | '16' | '17'
+	| '20' | '21'
+	| '30' | '31' | '32' | '33' | '34' | '35' | '36'
+	| '40';
 export type FormaPago = 'Contado' | 'Credito';
 export type Moneda = 'PEN' | 'USD';
 
@@ -38,6 +43,24 @@ export interface ItemDTO {
 	valor_unitario: string;
 	descuento: string;
 	afectacion: AfectacionIGV;
+	icbper?: boolean;
+	codigo_sunat?: string;
+	isc?: ISCDTO;
+}
+
+export interface ISCDTO {
+	sistema: '01' | '02' | '03';
+	tasa: string; // porcentaje
+	monto_fijo: string;
+	precio_publico: string;
+}
+
+export interface AnticipoDTO {
+	tipo: '02' | '03';
+	serie: string;
+	correlativo: number;
+	valor: string; // sin impuestos
+	afectacion: '10' | '20' | '30';
 }
 
 export interface CuotaDTO {
@@ -85,11 +108,14 @@ export interface CPERequest {
 	retencion?: RetencionDTO;
 	percepcion?: PercepcionDTO;
 	referencia?: ReferenciaDTO;
+	anticipos?: AnticipoDTO[];
 }
 
 export interface LineaDTO {
 	valor_venta: string;
-	igv: string;
+	igv: string; // IGV o IVAP; en gratuitas, el referencial
+	isc: string;
+	icbper: string;
 	precio_unitario: string;
 	total: string;
 }
@@ -106,6 +132,14 @@ export interface TotalesDTO {
 	percepcion: string;
 	total_con_percepcion: string;
 	neto_pendiente: string;
+	gratuita: string;
+	igv_gratuita: string;
+	exportacion: string;
+	base_ivap: string;
+	ivap: string;
+	isc: string;
+	icbper: string;
+	anticipos: string; // con IGV
 	lineas?: LineaDTO[];
 }
 
@@ -149,6 +183,9 @@ export interface CPEResponse {
 	retencion?: RetencionDTO;
 	percepcion?: PercepcionDTO;
 	referencia?: ReferenciaDTO;
+	anticipos?: AnticipoDTO[];
+	estado_baja?: EstadoCPE; // listado
+	baja?: BajaDTO;
 	tiene_pdf: boolean;
 	tiene_xml: boolean;
 	tiene_cdr: boolean;
@@ -163,6 +200,18 @@ export interface CPEResponse {
 	caidas?: CaidaDTO[];
 }
 
+// Comunicación de baja (voidBill): el comprobante sigue ACEPTADO para SUNAT.
+export interface BajaDTO {
+	estado: EstadoCPE;
+	motivo: string;
+	file_name?: string;
+	tiene_xml: boolean;
+	tiene_cdr: boolean;
+	faults?: string[];
+	notas?: string[];
+	solicitada_at: string;
+}
+
 export interface ImpresionDTO {
 	emisor: { ruc: string; razon_social: string; direccion: string };
 	tipo_nombre: string;
@@ -174,6 +223,7 @@ export interface ImpresionDTO {
 	leyenda: string;
 	correo_enmascarado?: string;
 	documento_modificado?: string;
+	leyendas?: string[];
 }
 
 export interface APIKeyDTO {

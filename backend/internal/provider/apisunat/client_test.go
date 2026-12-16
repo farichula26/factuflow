@@ -267,3 +267,26 @@ func TestTokenNoSeLoguea(t *testing.T) {
 func hang(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { time.Sleep(300 * time.Millisecond) }
 }
+
+func TestVoidOK(t *testing.T) {
+	_, c := newTS(t, func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		json.NewDecoder(r.Body).Decode(&b)
+		if r.URL.Path != "/personas/v1/voidBill" || b["personaToken"] != tok || b["documentId"] != "doc-1" || b["reason"] != "Error en el precio" {
+			t.Errorf("%s %v", r.URL.Path, b)
+		}
+		w.Write([]byte(`{"status":"PENDIENTE","documentId":"ra-1"}`))
+	})
+	if id, err := c.Void(context.Background(), "doc-1", "Error en el precio"); err != nil || id != "ra-1" {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+}
+
+func TestVoidSinDocumentIDEsAmbiguo(t *testing.T) {
+	_, c := newTS(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"PENDIENTE"}`)) })
+	_, err := c.Void(context.Background(), "doc-1", "Error en el precio")
+	var te *provider.TransientError
+	if !errors.As(err, &te) || !te.Ambiguo {
+		t.Fatalf("err = %v", err)
+	}
+}

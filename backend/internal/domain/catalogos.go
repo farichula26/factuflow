@@ -36,7 +36,30 @@ var TiposComprobante = map[string]string{
 	"01": "Factura", "03": "Boleta de venta", "07": "Nota de crédito", "08": "Nota de débito",
 }
 
-var Afectaciones = map[string]string{"10": "Gravado", "20": "Exonerado", "30": "Inafecto"}
+var Afectaciones = map[string]string{
+	"10": "Gravado - Operación onerosa", "11": "Gravado - Retiro por premio", "12": "Gravado - Retiro por donación",
+	"13": "Gravado - Retiro", "14": "Gravado - Retiro por publicidad", "15": "Gravado - Bonificaciones",
+	"16": "Gravado - Retiro por entrega a trabajadores", "17": "Gravado - IVAP",
+	"20": "Exonerado - Operación onerosa", "21": "Exonerado - Transferencia gratuita",
+	"30": "Inafecto - Operación onerosa", "31": "Inafecto - Retiro por bonificación", "32": "Inafecto - Retiro",
+	"33": "Inafecto - Retiro por muestras médicas", "34": "Inafecto - Retiro por convenio colectivo",
+	"35": "Inafecto - Retiro por premio", "36": "Inafecto - Retiro por publicidad",
+	"40": "Exportación de bienes o servicios",
+}
+
+// Catálogo 08: sistemas de cálculo del ISC.
+var SistemasISC = map[string]string{"01": "Sistema al valor", "02": "Aplicación del monto fijo", "03": "Sistema de precios de venta al público"}
+
+// Catálogo 12 (documentos de anticipo): factura o boleta emitida por anticipos.
+var TiposAnticipo = map[string]string{"02": "Factura emitida por anticipos", "03": "Boleta de venta emitida por anticipos"}
+
+var (
+	// TasaICBPER: S/ por bolsa desde 2023 (Ley 30884). shortcut: monto fijo, pasar a tabla por año si la ley lo cambia.
+	TasaICBPER = decimal.RequireFromString("0.50")
+	TasaIVAP   = decimal.RequireFromString("0.04")
+	// FactorISCPrecioPublico: base del ISC en el sistema 03 = precio de venta al público × 0.847 (TUO IGV-ISC, art. 56).
+	FactorISCPrecioPublico = decimal.RequireFromString("0.847")
+)
 
 // Catálogo 09
 var MotivosNC = map[string]string{
