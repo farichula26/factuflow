@@ -12,7 +12,7 @@ type diaDTO struct {
 
 // kpis: GET /api/kpis?desde&hasta (por defecto, el mes en curso en Lima). Totales y por_dia cuentan solo ACEPTADO.
 func (s *Server) kpis(w http.ResponseWriter, r *http.Request) {
-	hasta := hoy()
+	hasta := s.hoy()
 	desde := time.Date(hasta.Year(), hasta.Month(), 1, 0, 0, 0, 0, lima)
 	for _, p := range []struct {
 		campo string

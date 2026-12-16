@@ -1,10 +1,20 @@
 import Decimal from 'decimal.js';
+import { plazoMaximoDias, validarRUC } from './catalogos';
 import { fechaLima } from './fechas';
 import type { CPERequest, CuotaDTO, ItemDTO, LineaDTO, TotalesDTO } from './types';
 
 const D = Decimal.clone({ rounding: Decimal.ROUND_HALF_UP, precision: 28 });
 const UMBRAL_PEN = new D(700);
-const RUC_RE = /^\d{11}$/;
+const DNI_RE = /^\d{8}$/;
+
+function diasEntreFechasISO(a: string, b: string): number | null {
+	const ma = /^(\d{4})-(\d{2})-(\d{2})$/.exec(a);
+	const mb = /^(\d{4})-(\d{2})-(\d{2})$/.exec(b);
+	if (!ma || !mb) return null;
+	const ta = Date.UTC(Number(ma[1]), Number(ma[2]) - 1, Number(ma[3]));
+	const tb = Date.UTC(Number(mb[1]), Number(mb[2]) - 1, Number(mb[3]));
+	return Math.round((ta - tb) / 86_400_000);
+}
 
 export interface CalculoValidacion {
 	totales: TotalesDTO;
@@ -22,7 +32,7 @@ function dec(v: string | number | undefined | null, fallback = '0'): Decimal {
 	}
 }
 
-export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18'): CalculoValidacion {
+export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18', hoyStr = fechaLima()): CalculoValidacion {
 	const errores: string[] = [];
 	const tasaIGV = dec(tasaIGVStr, '0.18');
 	const esNota = req.tipo === '07' || req.tipo === '08';
@@ -41,8 +51,22 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18'): CalculoVa
 	if (req.tipo === '01' && req.cliente.tipo_doc !== '6') {
 		errores.push('La factura requiere cliente con RUC (tipo doc. 6).');
 	}
-	if (req.cliente.tipo_doc === '6' && !RUC_RE.test(req.cliente.num_doc.trim())) {
-		errores.push('El RUC del cliente debe tener 11 dígitos.');
+	if (req.cliente.tipo_doc === '6' && !validarRUC(req.cliente.num_doc.trim())) {
+		errores.push('El RUC del cliente debe tener 11 dígitos y dígito verificador válido.');
+	}
+	if (req.cliente.tipo_doc === '1' && !DNI_RE.test(req.cliente.num_doc.trim())) {
+		errores.push('El DNI del cliente debe tener 8 dígitos.');
+	}
+	if (req.fecha_emision) {
+		if (req.fecha_emision > hoyStr) {
+			errores.push('La fecha de emisión no puede ser futura.');
+		} else {
+			const dias = diasEntreFechasISO(hoyStr, req.fecha_emision);
+			const maxDias = plazoMaximoDias(req.tipo);
+			if (dias !== null && dias > maxDias) {
+				errores.push(`La fecha de emisión excede el plazo máximo de ${maxDias} días permitido por SUNAT.`);
+			}
+		}
 	}
 	if (req.cliente.tipo_doc !== '0' && !req.cliente.num_doc.trim()) {
 		errores.push('Ingrese el número de documento del cliente.');
@@ -96,6 +120,7 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18'): CalculoVa
 	let gravada = new D(0);
 	let exonerada = new D(0);
 	let inafecta = new D(0);
+	let igvLineas = new D(0);
 	const lineas: LineaDTO[] = [];
 
 	req.items.forEach((it: ItemDTO, idx: number) => {
@@ -125,17 +150,21 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18'): CalculoVa
 		if (it.afectacion === '10') {
 			igvLinea = valorVenta.mul(tasaIGV).toDecimalPlaces(2);
 			gravada = gravada.add(valorVenta);
+			igvLineas = igvLineas.add(igvLinea);
 		} else if (it.afectacion === '20') {
 			exonerada = exonerada.add(valorVenta);
 		} else {
 			inafecta = inafecta.add(valorVenta);
 		}
 		const totalLinea = valorVenta.add(igvLinea);
-		const precioUnit = totalLinea.div(safeCant).toDecimalPlaces(2);
+		const precioUnit = totalLinea.div(safeCant).toDecimalPlaces(10);
+		const precioUnitStr = precioUnit.eq(precioUnit.toDecimalPlaces(2))
+			? precioUnit.toFixed(2)
+			: precioUnit.toString();
 		lineas.push({
 			valor_venta: valorVenta.toFixed(2),
 			igv: igvLinea.toFixed(2),
-			precio_unitario: precioUnit.toFixed(2),
+			precio_unitario: precioUnitStr,
 			total: totalLinea.toFixed(2)
 		});
 	});
@@ -152,7 +181,7 @@ export function calcularTotales(req: CPERequest, tasaIGVStr = '0.18'): CalculoVa
 		}
 	}
 
-	const igv = Decimal.max(gravada.sub(dg), 0).mul(tasaIGV).toDecimalPlaces(2);
+	const igv = dg.gt(0) ? Decimal.max(gravada.sub(dg), 0).mul(tasaIGV).toDecimalPlaces(2) : igvLineas;
 	const total = gravada.sub(dg).add(exonerada).add(inafecta).add(igv);
 	if (total.lte(0) && req.items.length > 0) {
 		errores.push('El total del comprobante debe ser mayor a 0.');

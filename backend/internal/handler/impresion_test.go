@@ -31,6 +31,10 @@ func TestQRTexto(t *testing.T) {
 			domain.Comprobante{Tipo: domain.TipoNotaCredito, Serie: "F001", Correlativo: 1, FechaEmision: f, Moneda: "PEN", Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100070970"}},
 			domain.Totales{IGV: d("0"), Total: d("50")},
 			"20123456789|07|F001|00000001|0.00|50.00|2026-12-11|6|20100070970|"},
+		{"factura con digest_value",
+			domain.Comprobante{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 8, FechaEmision: f, Moneda: "PEN", Cliente: domain.Cliente{TipoDoc: "6", NumDoc: "20100070970"}, DigestValue: "abcHash=="},
+			domain.Totales{IGV: d("18"), Total: d("118")},
+			"20123456789|01|F001|00000008|18.00|118.00|2026-12-11|6|20100070970|abcHash==|"},
 	}
 	for _, tt := range tests {
 		if got := qrTexto("20123456789", tt.c, tt.t); got != tt.want {

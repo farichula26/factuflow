@@ -44,10 +44,10 @@
 		avisoDLQ = '';
 		try {
 			const r = await api.reenviarDLQ();
-			avisoDLQ =
-				r.fallidos > 0
-					? `${r.reencolados} reencolados; ${r.fallidos} cambiaron de estado antes de reencolarse.`
-					: `${r.reencolados} comprobantes reencolados a la cola de emisión.`;
+			const partes = [`${r.reencolados} comprobantes reencolados a la cola de emisión.`];
+			if (r.fallidos > 0) partes.push(`${r.fallidos} cambiaron de estado antes de reencolarse.`);
+			if (r.vencidos && r.vencidos > 0) partes.push(`${r.vencidos} omitidos por plazo SUNAT vencido (edita su fecha para reenviar).`);
+			avisoDLQ = partes.join(' ');
 			confirmarDLQ = false;
 			recargar();
 		} catch (e) {

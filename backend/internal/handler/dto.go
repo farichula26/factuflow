@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -24,6 +25,19 @@ func (m Monto) MarshalJSON() ([]byte, error) {
 func (m *Monto) UnmarshalJSON(b []byte) error { return (*decimal.Decimal)(m).UnmarshalJSON(b) }
 
 func (m Monto) dec() decimal.Decimal { return decimal.Decimal(m) }
+
+// Precio representa un precio unitario con mínimo 2 y hasta 10 decimales significativos (UBL 2.1).
+type Precio decimal.Decimal
+
+func (p Precio) MarshalJSON() ([]byte, error) {
+	d := decimal.Decimal(p).Round(10)
+	if d.Equal(d.Round(2)) {
+		return []byte(`"` + d.StringFixed(2) + `"`), nil
+	}
+	return []byte(`"` + strings.TrimRight(d.StringFixed(10), "0") + `"`), nil
+}
+
+func (p *Precio) UnmarshalJSON(b []byte) error { return (*decimal.Decimal)(p).UnmarshalJSON(b) }
 
 type ClienteDTO struct {
 	TipoDoc   string `json:"tipo_doc"`
@@ -91,10 +105,10 @@ type CPERequest struct {
 }
 
 type LineaDTO struct {
-	ValorVenta     Monto `json:"valor_venta"`
-	IGV            Monto `json:"igv"`
-	PrecioUnitario Monto `json:"precio_unitario"`
-	Total          Monto `json:"total"`
+	ValorVenta     Monto  `json:"valor_venta"`
+	IGV            Monto  `json:"igv"`
+	PrecioUnitario Precio `json:"precio_unitario"`
+	Total          Monto  `json:"total"`
 }
 
 type TotalesDTO struct {
@@ -150,6 +164,8 @@ type CPEResponse struct {
 	TienePDF        bool             `json:"tiene_pdf"`
 	TieneXML        bool             `json:"tiene_xml"`
 	TieneCDR        bool             `json:"tiene_cdr"`
+	DigestValue     string           `json:"digest_value,omitempty"`
+	ArchivosEstado  string           `json:"archivos_estado,omitempty"`
 	Totales         *TotalesDTO      `json:"totales,omitempty"`
 	Intentos        []IntentoDTO     `json:"intentos,omitempty"`
 	Faults          []string         `json:"faults,omitempty"`
@@ -173,18 +189,24 @@ func hoy() time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, lima)
 }
 
-func (q CPERequest) comprobante() (domain.Comprobante, error) {
+func (q CPERequest) comprobante(hoy time.Time) (domain.Comprobante, error) {
 	c := domain.Comprobante{
 		Tipo: domain.TipoComprobante(q.Tipo), Serie: q.Serie, Moneda: q.Moneda, TipoCambio: q.TipoCambio,
 		Cliente:         domain.Cliente{TipoDoc: q.Cliente.TipoDoc, NumDoc: q.Cliente.NumDoc, Nombre: q.Cliente.Nombre, Email: q.Cliente.Email, Direccion: q.Cliente.Direccion},
-		DescuentoGlobal: q.DescuentoGlobal.dec(), FormaPago: q.FormaPago, FechaEmision: hoy(),
+		DescuentoGlobal: q.DescuentoGlobal.dec(), FormaPago: q.FormaPago, FechaEmision: hoy,
 	}
 	if q.FechaEmision != "" {
 		f, err := fecha("fecha_emision", q.FechaEmision)
 		if err != nil {
 			return c, err
 		}
+		if f.After(hoy) { // SUNAT no acepta CPE con fecha futura: el número quedaría gastado
+			return c, errCampo{"fecha_emision", "la fecha de emisión no puede ser futura"}
+		}
 		c.FechaEmision = f
+	}
+	if err := domain.ValidarPlazoEmision(c.Tipo, c.FechaEmision, hoy); err != nil {
+		return c, errCampo{"fecha_emision", err.Error()}
 	}
 	for _, it := range q.Items {
 		c.Items = append(c.Items, domain.Item{Descripcion: it.Descripcion, Unidad: it.Unidad, Cantidad: it.Cantidad,
@@ -195,7 +217,8 @@ func (q CPERequest) comprobante() (domain.Comprobante, error) {
 		if err != nil {
 			return c, err
 		}
-		c.Cuotas = append(c.Cuotas, domain.Cuota{Numero: cu.Numero, Monto: cu.Monto.dec(), Vencimiento: v})
+		// Por posición, como el UBL (Cuota001…): el numero del request se ignora (repetido o 0 chocaba con la PK).
+		c.Cuotas = append(c.Cuotas, domain.Cuota{Numero: i + 1, Monto: cu.Monto.dec(), Vencimiento: v})
 	}
 	if d := q.Detraccion; d != nil {
 		c.Detraccion = &domain.Detraccion{Codigo: d.Codigo, Porcentaje: d.Porcentaje, CuentaBN: d.CuentaBN, MedioPago: d.MedioPago}
@@ -219,7 +242,7 @@ func totalesDTO(t domain.Totales) *TotalesDTO {
 		Retencion: Monto(t.Retencion), Percepcion: Monto(t.Percepcion), TotalConPercepcion: Monto(t.TotalConPercepcion),
 		NetoPendiente: Monto(t.NetoPendiente), Lineas: []LineaDTO{}}
 	for _, l := range t.Lineas {
-		out.Lineas = append(out.Lineas, LineaDTO{ValorVenta: Monto(l.ValorVenta), IGV: Monto(l.IGV), PrecioUnitario: Monto(l.PrecioUnitario), Total: Monto(l.Total)})
+		out.Lineas = append(out.Lineas, LineaDTO{ValorVenta: Monto(l.ValorVenta), IGV: Monto(l.IGV), PrecioUnitario: Precio(l.PrecioUnitario), Total: Monto(l.Total)})
 	}
 	return out
 }
@@ -228,9 +251,10 @@ func totalesDTO(t domain.Totales) *TotalesDTO {
 func (s *Server) resumen(c domain.Comprobante) CPEResponse {
 	r := CPEResponse{ID: c.ID, FileName: domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo), Tipo: string(c.Tipo),
 		Serie: c.Serie, Correlativo: c.Correlativo, FechaEmision: c.FechaEmision.Format(time.DateOnly), Moneda: c.Moneda,
-		Cliente: ClienteDTO{TipoDoc: c.Cliente.TipoDoc, NumDoc: c.Cliente.NumDoc, Nombre: c.Cliente.Nombre, Email: c.Cliente.Email},
+		Cliente: ClienteDTO{TipoDoc: c.Cliente.TipoDoc, NumDoc: c.Cliente.NumDoc, Nombre: c.Cliente.Nombre, Email: c.Cliente.Email, Direccion: c.Cliente.Direccion},
 		Estado:  string(c.Estado), Version: c.Version, Origen: c.Origen,
-		TienePDF: c.ProviderDocumentID != "", TieneXML: c.XMLURL != "", TieneCDR: c.CDRURL != ""}
+		TienePDF: c.ProviderDocumentID != "", TieneXML: c.XMLURL != "" || c.ArchivosEstado == "ARCHIVADO", TieneCDR: c.CDRURL != "",
+		DigestValue: c.DigestValue, ArchivosEstado: c.ArchivosEstado}
 	if c.TipoCambio.IsPositive() {
 		r.TipoCambio = &c.TipoCambio
 	}

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { api, ApiError } from '$lib/api';
+	import { api, ApiError, nuevaClaveIdempotencia } from '$lib/api';
 	import {
 		AFECTACIONES_IGV,
 		badgeClassEstado,
@@ -9,6 +9,7 @@
 		MEDIOS_PAGO,
 		MOTIVOS_NC,
 		MOTIVOS_ND,
+		plazoMaximoDias,
 		TIPOS_COMPROBANTE,
 		TIPOS_DOC_IDENTIDAD,
 		UNIDADES_MEDIDA
@@ -48,6 +49,7 @@
 	let clienteNumDoc = $state('');
 	let clienteNombre = $state('');
 	let clienteEmail = $state('');
+	let clienteDireccion = $state('');
 
 	let formaPago = $state<FormaPago>('Contado');
 	let cuotas = $state<CuotaDTO[]>([]);
@@ -89,6 +91,8 @@
 	let submitting = $state(false);
 	let errorMsg = $state('');
 	let emitido = $state<{ id: string; file_name: string; estado: string } | null>(null);
+	// Se conserva entre reintentos de la misma venta y se renueva tras emitir: un reintento tras un corte no duplica.
+	let claveIdempotencia = nuevaClaveIdempotencia();
 	// Ticket local: un iframe fuera de vista carga /imprimir y abre el diálogo de impresión (sin ventanas emergentes).
 	let ticketId = $state<string | null>(null);
 	let impresiones = $state(0);
@@ -124,6 +128,7 @@
 		clienteNumDoc = req.cliente.num_doc;
 		clienteNombre = req.cliente.nombre;
 		clienteEmail = req.cliente.email ?? '';
+		clienteDireccion = req.cliente.direccion ?? '';
 		descuentoGlobal = req.descuento_global || '0.00';
 		formaPago = req.tipo === '03' ? 'Contado' : req.forma_pago;
 		cuotas = (req.cuotas ?? []).map((q) => ({ ...q }));
@@ -259,6 +264,7 @@
 			clienteNumDoc = ref.cliente.num_doc;
 			clienteNombre = ref.cliente.nombre;
 			clienteEmail = ref.cliente.email ?? '';
+			clienteDireccion = ref.cliente.direccion ?? '';
 			moneda = ref.moneda;
 			if (ref.tipo_cambio) tipoCambio = ref.tipo_cambio;
 			if (ref.items && ref.items.length > 0) {
@@ -301,7 +307,8 @@
 				tipo_doc: clienteTipoDoc,
 				num_doc: clienteTipoDoc === '0' && !clienteNumDoc.trim() ? '-' : clienteNumDoc.trim(),
 				nombre: clienteTipoDoc === '0' && !clienteNombre.trim() ? 'Clientes varios' : clienteNombre.trim(),
-				email: clienteEmail.trim() || undefined
+				email: clienteEmail.trim() || undefined,
+				direccion: clienteDireccion.trim() || undefined
 			},
 			items: items.map((it) => ({
 				...it,
@@ -370,9 +377,12 @@
 		try {
 			const res = editId
 				? await api.editarCPE(editId, requestPayload)
-				: await api.crearCPE(requestPayload);
+				: await api.crearCPE(requestPayload, claveIdempotencia);
 			emitido = res;
-			if (!editId) imprimirTicket(res.id);
+			if (!editId) {
+				claveIdempotencia = nuevaClaveIdempotencia();
+				imprimirTicket(res.id);
+			}
 		} catch (err) {
 			errorMsg = err instanceof ApiError ? err.message : 'Error al enviar el comprobante.';
 		} finally {
@@ -534,6 +544,7 @@
 								Fecha de emisión
 							</label>
 							<input id="fecha-emision" type="date" bind:value={fechaEmision} class="field-input font-mono-num" />
+							<p class="mt-1 text-[11px] text-[var(--ink-muted)]">Plazo SUNAT: máx. {plazoMaximoDias(tipo)} días calendario</p>
 						</div>
 					</div>
 
@@ -646,6 +657,12 @@
 						</label>
 						<input id="cli-nombre" type="text" bind:value={clienteNombre} class="field-input" />
 					</div>
+					<div>
+						<label for="cli-direccion" class="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+							Dirección fiscal (opcional)
+						</label>
+						<input id="cli-direccion" type="text" bind:value={clienteDireccion} maxlength="500" class="field-input" placeholder="Ej. Av. Javier Prado 456, Lima" />
+					</div>
 				</section>
 
 				<!-- 3. Ítems -->
@@ -703,6 +720,9 @@
 									<div>
 										<label for={`item-uni-${idx}`} class="mb-1 block text-xs text-[var(--ink-secondary)]">Unidad</label>
 										<select id={`item-uni-${idx}`} bind:value={it.unidad} class="field-input text-xs">
+											{#if it.unidad && !UNIDADES_MEDIDA.some((u) => u.codigo === it.unidad)}
+												<option value={it.unidad}>{it.unidad}</option>
+											{/if}
 											{#each UNIDADES_MEDIDA as u}
 												<option value={u.codigo}>{u.codigo}</option>
 											{/each}

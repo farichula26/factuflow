@@ -210,3 +210,44 @@ func TestEstadisticasErroresPorFechaEmision(t *testing.T) {
 		t.Errorf("técnicos = %v %v, want 0 (el CPE es de ayer)", e.PorResultado, e.PorHTTP)
 	}
 }
+
+func TestEstadisticasSerieRestaNotasDeCredito(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	idNC, _, err := r.UpsertSerie(ctx, domain.TipoNotaCredito, "FC01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReconciliarSerie(ctx, idNC, 0); err != nil {
+		t.Fatal(err)
+	}
+	hoy := hoyLima()
+	c, tot := muestra()
+	c.FormaPago, c.Cuotas, c.Detraccion, c.FechaEmision = "Contado", nil, nil, hoy
+	tot.Total = d("100")
+	f, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Transicionar(ctx, f.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado, Cambios{}, Intento{Op: "poll"}); err != nil {
+		t.Fatal(err)
+	}
+	nc := c
+	nc.Tipo, nc.Serie = domain.TipoNotaCredito, "FC01"
+	nc.Referencia = &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01", MotivoDesc: "Anulación"}
+	tot.Total = d("30")
+	n, err := crear(r, nc, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Transicionar(ctx, n.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado, Cambios{}, Intento{Op: "poll"}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := r.Estadisticas(ctx, hoy, hoy, "day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Serie) != 1 || e.Serie[0].Aceptados != 2 || !e.Serie[0].ImportePEN.Equal(d("70")) {
+		t.Fatalf("serie = %+v, want Aceptados=2 ImportePEN=70", e.Serie)
+	}
+}

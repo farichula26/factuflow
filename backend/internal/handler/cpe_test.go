@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,8 +14,10 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/farid/factuflow/internal/archiver"
 	"github.com/farid/factuflow/internal/domain"
 	"github.com/farid/factuflow/internal/repository"
+	"github.com/farid/factuflow/internal/xmlutils"
 )
 
 func TestCrearCPE202(t *testing.T) {
@@ -315,5 +319,138 @@ func TestDetalleIncluyeCaidasQueVivioElCaso(t *testing.T) {
 	decode(t, rec, &det)
 	if rec.Code != 200 || len(det.Caidas) != 1 || det.Caidas[0].Fin != nil || det.Caidas[0].DuracionS <= 0 {
 		t.Errorf("caídas del caso (%s) = %+v; want solo la abierta tras crearlo", det.Estado, det.Caidas)
+	}
+}
+
+func TestFechaFuturaNoGastaNumero(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	antes := serieID(t, s, "F001").UltimoCorrelativo
+	body := strings.Replace(factura, `"fecha_emision":"2026-12-09"`, `"fecha_emision":"2999-01-01"`, 1)
+	rec := do(t, s, http.MethodPost, "/api/cpe", body, ck)
+	var out struct{ Campo string }
+	decode(t, rec, &out)
+	if rec.Code != http.StatusUnprocessableEntity || out.Campo != "fecha_emision" {
+		t.Fatalf("fecha futura: %d %s", rec.Code, rec.Body)
+	}
+	if serieID(t, s, "F001").UltimoCorrelativo != antes {
+		t.Error("una fecha futura no debe reservar correlativo")
+	}
+}
+
+// El UBL numera las cuotas por posición (Cuota001…): la BD debe usar el mismo número, no el que mande el POS.
+func TestCuotasSeNumeranPorPosicion(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	body := strings.Replace(factura, `"forma_pago":"Contado"`, `"forma_pago":"Credito","cuotas":[`+
+		`{"numero":0,"monto":"200.00","vencimiento":"2027-01-09"},{"numero":0,"monto":"95.00","vencimiento":"2027-02-09"}]`, 1)
+	rec := do(t, s, http.MethodPost, "/api/cpe", body, ck)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("crear: %d %s", rec.Code, rec.Body)
+	}
+	var out struct{ ID string }
+	decode(t, rec, &out)
+	var det struct {
+		Cuotas []struct {
+			Numero int
+			Monto  string
+		}
+	}
+	decode(t, do(t, s, http.MethodGet, "/api/cpe/"+out.ID, "", ck), &det)
+	if len(det.Cuotas) != 2 || det.Cuotas[0].Numero != 1 || det.Cuotas[0].Monto != "200.00" || det.Cuotas[1].Numero != 2 {
+		t.Errorf("cuotas = %+v", det.Cuotas)
+	}
+}
+
+func TestPlazoEmisionYClienteDireccion(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	antes := serieID(t, s, "F001").UltimoCorrelativo
+	vencida := strings.Replace(factura, `"fecha_emision":"2026-12-09"`, `"fecha_emision":"2026-12-01"`, 1)
+	rec := do(t, s, http.MethodPost, "/api/cpe", vencida, ck)
+	var errOut struct{ Campo string }
+	decode(t, rec, &errOut)
+	if rec.Code != http.StatusUnprocessableEntity || errOut.Campo != "fecha_emision" {
+		t.Fatalf("factura vencida: %d %s", rec.Code, rec.Body)
+	}
+	if serieID(t, s, "F001").UltimoCorrelativo != antes {
+		t.Fatal("factura fuera de plazo no debe consumir correlativo")
+	}
+
+	conDir := strings.Replace(factura, `"nombre":"ACME SAC"`, `"nombre":"ACME SAC","direccion":"AV. JAVIER PRADO 456"`, 1)
+	rec = do(t, s, http.MethodPost, "/api/cpe", conDir, ck)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("crear con dirección: %d %s", rec.Code, rec.Body)
+	}
+	var created struct{ ID string }
+	decode(t, rec, &created)
+	var det struct {
+		Cliente struct{ Direccion string }
+	}
+	decode(t, do(t, s, http.MethodGet, "/api/cpe/"+created.ID, "", ck), &det)
+	if det.Cliente.Direccion != "AV. JAVIER PRADO 456" {
+		t.Fatalf("dirección = %q", det.Cliente.Direccion)
+	}
+
+	// Un CPE en ERROR cuya fecha ya venció (>3 días desde s.Hoy) bloquea reenviar con 422.
+	ctx := context.Background()
+	if err := s.Repo.Transicionar(ctx, created.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoError, repository.Cambios{}, repository.Intento{Op: "send"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Hoy = func() time.Time { return time.Date(2026, 12, 20, 0, 0, 0, 0, lima) }
+	rec = do(t, s, http.MethodPost, "/api/cpe/"+created.ID+"/reenviar", "{}", ck)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("reenviar vencido: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestDescargaLocalCascadaSinProxy(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ck := sesion(t, s)
+	ctx := context.Background()
+	var salientes atomic.Int32
+	s.HTTP.Transport = rtFunc(func(r *http.Request) (*http.Response, error) {
+		salientes.Add(1)
+		return nil, io.EOF
+	})
+
+	idPG := crearCPE(t, s, ck)
+	gz, err := xmlutils.GzipCompress([]byte("<Invoice/>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Repo.GuardarArchivoComprobante(ctx, idPG, "digPG==", repository.ArchivoGuardado{
+		XMLGzip: gz, CDRBytes: []byte("<CDR/>"), CDRExt: ".xml",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe/"+idPG+"/xml", "", ck); rec.Code != http.StatusOK || rec.Body.String() != "<Invoice/>" {
+		t.Fatalf("xml pg: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe/"+idPG+"/cdr", "", ck); rec.Code != http.StatusOK || rec.Body.String() != "<CDR/>" {
+		t.Fatalf("cdr pg: %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Disco local cuando no está en PG
+	idDisk := crearCPE(t, s, ck)
+	dir := archiver.DiskDir(s.Cfg.ArchiveDir, time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC))
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	fn := domain.FileName(s.Cfg.EmisorRUC, domain.TipoFactura, "F001", 2)
+	if err := os.WriteFile(filepath.Join(dir, fn+".xml"), []byte("<DiskInvoice/>"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "R-"+fn+".zip"), []byte("PK-CDR"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe/"+idDisk+"/xml", "", ck); rec.Code != http.StatusOK || rec.Body.String() != "<DiskInvoice/>" {
+		t.Fatalf("xml disco: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := do(t, s, http.MethodGet, "/api/cpe/"+idDisk+"/cdr", "", ck); rec.Code != http.StatusOK || rec.Body.String() != "PK-CDR" {
+		t.Fatalf("cdr disco: %d %q", rec.Code, rec.Body.String())
+	}
+	if salientes.Load() != 0 {
+		t.Fatalf("descargas locales no deben tocar APISUNAT, salientes=%d", salientes.Load())
 	}
 }

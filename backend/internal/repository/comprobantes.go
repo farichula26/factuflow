@@ -131,14 +131,14 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 			tc = &c.TipoCambio
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO comprobantes
-			(tipo, serie, correlativo, file_name, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc, cliente_nombre, cliente_email,
+			(tipo, serie, correlativo, file_name, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc, cliente_nombre, cliente_email, cliente_direccion,
 			 gravada, exonerada, inafecta, igv, total, estado, document_body, ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc,
 			 tipo_operacion, tipo_cambio, forma_pago, descuento_global, detraccion, retencion, percepcion, neto_pendiente, total_con_percepcion,
 			 origen, idempotency_key)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),$11,$12,$13,$14,$15,'ENCOLADO',$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,
-			 $31,NULLIF($32,''))
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''),$12,$13,$14,$15,$16,'ENCOLADO',$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,
+			 $32,NULLIF($33,''))
 			RETURNING id::text`,
-			string(c.Tipo), c.Serie, c.Correlativo, fileName, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
+			string(c.Tipo), c.Serie, c.Correlativo, fileName, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email, c.Cliente.Direccion,
 			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, body, refTipo, refSerie, refCorr, motCod, motDesc,
 			c.TipoOperacion(), tc, c.FormaPago, t.DescuentoGlobal, det, ret, per, t.NetoPendiente, t.TotalConPercepcion,
 			c.Origen, c.IdempotencyKey).Scan(&c.ID); err != nil {
@@ -183,8 +183,8 @@ func (r *Repo) CrearComprobante(ctx context.Context, c domain.Comprobante, t dom
 var ErrIdempotente = errors.New("idempotency-key ya usada")
 
 const selectCols = `id::text, tipo, serie, correlativo, fecha_emision, moneda, COALESCE(tipo_cambio,0), cliente_tipo_doc, cliente_num_doc,
-	cliente_nombre, COALESCE(cliente_email,''), gravada, exonerada, inafecta, igv, total, descuento_global, forma_pago, estado,
-	COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), version,
+	cliente_nombre, COALESCE(cliente_email,''), COALESCE(cliente_direccion,''), gravada, exonerada, inafecta, igv, total, descuento_global, forma_pago, estado,
+	COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), COALESCE(digest_value,''), archivos_estado, version,
 	ref_tipo, ref_serie, ref_correlativo, motivo_codigo, motivo_desc, detraccion, retencion, percepcion, COALESCE(neto_pendiente,0), COALESCE(total_con_percepcion,0), faults, notas, origen`
 
 func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error) {
@@ -196,8 +196,8 @@ func (r *Repo) Obtener(ctx context.Context, id string) (domain.Comprobante, doma
 	var det, ret, per, faults, notas []byte
 	err := r.Pool.QueryRow(ctx, `SELECT `+selectCols+` FROM comprobantes WHERE id=$1`, id).Scan(
 		&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.TipoCambio, &c.Cliente.TipoDoc, &c.Cliente.NumDoc,
-		&c.Cliente.Nombre, &c.Cliente.Email, &t.Gravada, &t.Exonerada, &t.Inafecta, &t.IGV, &t.Total, &c.DescuentoGlobal, &c.FormaPago, &estado,
-		&c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Version, &refTipo, &refSerie, &refCorr, &motCod, &motDesc, &det, &ret, &per, &t.NetoPendiente, &t.TotalConPercepcion, &faults, &notas, &c.Origen)
+		&c.Cliente.Nombre, &c.Cliente.Email, &c.Cliente.Direccion, &t.Gravada, &t.Exonerada, &t.Inafecta, &t.IGV, &t.Total, &c.DescuentoGlobal, &c.FormaPago, &estado,
+		&c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.DigestValue, &c.ArchivosEstado, &c.Version, &refTipo, &refSerie, &refCorr, &motCod, &motDesc, &det, &ret, &per, &t.NetoPendiente, &t.TotalConPercepcion, &faults, &notas, &c.Origen)
 	if err != nil {
 		return c, t, fmt.Errorf("obtener comprobante %s: %w", id, notFound(err))
 	}
@@ -329,7 +329,7 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	}
 	args = append(args, f.Limit, f.Offset)
 	rows, err := r.Pool.Query(ctx, fmt.Sprintf(`SELECT id::text, tipo, serie, correlativo, fecha_emision, moneda, cliente_tipo_doc, cliente_num_doc,
-		cliente_nombre, estado, version, COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), total,
+		cliente_nombre, COALESCE(cliente_direccion,''), estado, version, COALESCE(provider_document_id,''), COALESCE(xml_url,''), COALESCE(cdr_url,''), COALESCE(digest_value,''), archivos_estado, total,
 		(SELECT count(*) FROM intentos i WHERE i.comprobante_id=c.id AND i.op IN ('reenvio','edicion')) FROM comprobantes c%s ORDER BY created_at DESC, correlativo DESC LIMIT $%d OFFSET $%d`, w, len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listar comprobantes: %w", err)
@@ -339,7 +339,7 @@ func (r *Repo) Listar(ctx context.Context, f Filtro) ([]Resumen, int, error) {
 	for rows.Next() {
 		var c Resumen
 		var tipo, estado string
-		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &estado, &c.Version, &c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.Total, &c.Reprocesos); err != nil {
+		if err := rows.Scan(&c.ID, &tipo, &c.Serie, &c.Correlativo, &c.FechaEmision, &c.Moneda, &c.Cliente.TipoDoc, &c.Cliente.NumDoc, &c.Cliente.Nombre, &c.Cliente.Direccion, &estado, &c.Version, &c.ProviderDocumentID, &c.XMLURL, &c.CDRURL, &c.DigestValue, &c.ArchivosEstado, &c.Total, &c.Reprocesos); err != nil {
 			return nil, 0, fmt.Errorf("leer comprobante: %w", err)
 		}
 		c.Tipo, c.Estado = domain.TipoComprobante(tipo), domain.Estado(estado)
@@ -373,9 +373,10 @@ func (r *Repo) Transicionar(ctx context.Context, id string, desde []domain.Estad
 		}
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado=$2,
 			provider_document_id=COALESCE($3,provider_document_id), xml_url=COALESCE($4,xml_url), cdr_url=COALESCE($5,cdr_url),
-			notas=COALESCE($6,notas), faults=COALESCE($7,faults), primer_poll_at=COALESCE($8,primer_poll_at), updated_at=now(),
+			notas=COALESCE($6,notas), faults=COALESCE($7,faults), primer_poll_at=COALESCE($8,primer_poll_at),
+			archivos_estado=COALESCE($9,archivos_estado), digest_value=COALESCE($10,digest_value), updated_at=now(),
 			lease_until=NULL
-			WHERE id=$1`, id, string(a), set.ProviderDocumentID, set.XMLURL, set.CDRURL, set.Notas, set.Faults, set.PrimerPollAt); err != nil {
+			WHERE id=$1`, id, string(a), set.ProviderDocumentID, set.XMLURL, set.CDRURL, set.Notas, set.Faults, set.PrimerPollAt, set.ArchivosEstado, set.DigestValue); err != nil {
 			return fmt.Errorf("actualizar estado: %w", err)
 		}
 		return insertIntento(ctx, tx, id, in, nil)
@@ -426,7 +427,8 @@ func (r *Repo) Reencolar(ctx context.Context, id string, desde []domain.Estado, 
 			xml_url=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE xml_url END,
 			cdr_url=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE cdr_url END,
 			notas=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE notas END,
-			faults=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE faults END
+			faults=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE faults END,
+			primer_poll_at=CASE WHEN estado IN ('ERROR','EXCEPCION') THEN NULL ELSE primer_poll_at END
 			WHERE id=$1 RETURNING file_name`, id).Scan(&fn); err != nil {
 			return fmt.Errorf("reencolar: %w", err)
 		}
@@ -463,12 +465,13 @@ func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t do
 			refTipo, refSerie, refCorr, motCod, motDesc = &rt, &r.Serie, &r.Correlativo, &r.MotivoCodigo, &r.MotivoDesc
 		}
 		if _, err := tx.Exec(ctx, `UPDATE comprobantes SET estado='ENCOLADO', version=version+1, updated_at=now(), document_body=$2,
-			provider_document_id=NULL, xml_url=NULL, cdr_url=NULL, notas=NULL, faults=NULL,
-			fecha_emision=$3, moneda=$4, cliente_tipo_doc=$5, cliente_num_doc=$6, cliente_nombre=$7, cliente_email=NULLIF($8,''),
-			gravada=$9, exonerada=$10, inafecta=$11, igv=$12, total=$13, descuento_global=$14, forma_pago=$15, tipo_cambio=$16,
-			tipo_operacion=$17, detraccion=$18, retencion=$19, percepcion=$20, neto_pendiente=$21, total_con_percepcion=$22,
-			ref_tipo=$23, ref_serie=$24, ref_correlativo=$25, motivo_codigo=$26, motivo_desc=$27
-			WHERE id=$1`, id, body, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email,
+			provider_document_id=NULL, xml_url=NULL, cdr_url=NULL, notas=NULL, faults=NULL, primer_poll_at=NULL,
+			digest_value=NULL, archivos_estado='NO_APLICA',
+			fecha_emision=$3, moneda=$4, cliente_tipo_doc=$5, cliente_num_doc=$6, cliente_nombre=$7, cliente_email=NULLIF($8,''), cliente_direccion=NULLIF($9,''),
+			gravada=$10, exonerada=$11, inafecta=$12, igv=$13, total=$14, descuento_global=$15, forma_pago=$16, tipo_cambio=$17,
+			tipo_operacion=$18, detraccion=$19, retencion=$20, percepcion=$21, neto_pendiente=$22, total_con_percepcion=$23,
+			ref_tipo=$24, ref_serie=$25, ref_correlativo=$26, motivo_codigo=$27, motivo_desc=$28
+			WHERE id=$1`, id, body, c.FechaEmision, c.Moneda, c.Cliente.TipoDoc, c.Cliente.NumDoc, c.Cliente.Nombre, c.Cliente.Email, c.Cliente.Direccion,
 			t.Gravada, t.Exonerada, t.Inafecta, t.IGV, t.Total, t.DescuentoGlobal, c.FormaPago, tc, c.TipoOperacion(), det, ret, per, t.NetoPendiente, t.TotalConPercepcion, refTipo, refSerie, refCorr, motCod, motDesc); err != nil {
 			return fmt.Errorf("actualizar comprobante: %w", err)
 		}
@@ -480,4 +483,30 @@ func (r *Repo) Editar(ctx context.Context, id string, c domain.Comprobante, t do
 		}
 		return insertIntento(ctx, tx, id, Intento{Op: "edicion"}, prev)
 	})
+}
+
+// IDsDLQParaReenvio devuelve IDs en DLQ aptos para reencolar (más antiguos primero). Los que aún no fueron enviados
+// a APISUNAT y ya vencieron el plazo SUNAT (código 2108) se excluyen y se contabilizan en vencidos.
+func (r *Repo) IDsDLQParaReenvio(ctx context.Context, hoy time.Time, limit int) (ids []string, vencidos int, err error) {
+	rows, err := r.Pool.Query(ctx, `SELECT id::text, tipo, fecha_emision, COALESCE(provider_document_id,'')
+		FROM comprobantes WHERE estado='DLQ' ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listar DLQ para reenvío: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, tipo, provID string
+		var fecha time.Time
+		if err := rows.Scan(&id, &tipo, &fecha, &provID); err != nil {
+			return nil, 0, fmt.Errorf("leer DLQ: %w", err)
+		}
+		if provID == "" && domain.ValidarPlazoEmision(domain.TipoComprobante(tipo), fecha, hoy) != nil {
+			vencidos++
+			continue
+		}
+		if limit <= 0 || len(ids) < limit {
+			ids = append(ids, id)
+		}
+	}
+	return ids, vencidos, rows.Err()
 }

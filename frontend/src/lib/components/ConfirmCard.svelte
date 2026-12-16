@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { api, ApiError } from '$lib/api';
+	import { api, ApiError, nuevaClaveIdempotencia } from '$lib/api';
 	import { TIPOS_COMPROBANTE } from '$lib/catalogos';
 	import { draftStore } from '$lib/draft.svelte';
 	import type { DraftPayload } from '$lib/types';
@@ -17,6 +17,7 @@
 
 	let submitting = $state(false);
 	let error = $state('');
+	const claveIdempotencia = nuevaClaveIdempotencia(); // una por propuesta: reintentar tras un error no duplica el CPE
 	let confirmed = $state<{ id: string; file_name?: string; estado: string } | null>(null);
 
 	async function confirmarEmision() {
@@ -24,7 +25,7 @@
 		submitting = true;
 		error = '';
 		try {
-			const res = await api.crearCPE(draft.cpe_request);
+			const res = await api.crearCPE(draft.cpe_request, claveIdempotencia);
 			confirmed = res;
 			onConfirmSuccess?.(res);
 		} catch (e) {

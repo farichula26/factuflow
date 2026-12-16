@@ -3,8 +3,10 @@ package domain
 import (
 	"fmt"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shopspring/decimal"
 )
@@ -92,6 +94,7 @@ type Comprobante struct {
 	Estado          Estado
 
 	ProviderDocumentID, XMLURL, CDRURL string
+	DigestValue, ArchivosEstado        string
 	Version                            int
 	Origen, IdempotencyKey             string // origen: "ui" o el nombre de la integración POS; vacío → "ui"
 	Faults, Notas                      []string // respuesta de APISUNAT/SUNAT; nil si no hay
@@ -111,6 +114,61 @@ func (c Comprobante) TipoOperacion() string {
 	}
 	return "0101"
 }
+
+var (
+	rucRe     = regexp.MustCompile(`^\d{11}$`)
+	dniRe     = regexp.MustCompile(`^\d{8}$`)
+	cien      = decimal.NewFromInt(100)
+	pesosRUC  = [10]int{5, 4, 3, 2, 7, 6, 5, 4, 3, 2}
+)
+
+// ValidarRUC verifica longitud (11 dígitos), prefijo válido SUNAT (10, 15, 16, 17, 20) y dígito verificador Módulo 11.
+func ValidarRUC(ruc string) bool {
+	if !rucRe.MatchString(ruc) {
+		return false
+	}
+	switch ruc[:2] {
+	case "10", "15", "16", "17", "20":
+	default:
+		return false
+	}
+	sum := 0
+	for i, w := range pesosRUC {
+		sum += int(ruc[i]-'0') * w
+	}
+	check := (11 - (sum % 11)) % 10
+	return int(ruc[10]-'0') == check
+}
+
+// PlazoMaximoDias devuelve el plazo máximo de envío en días calendario según norma SUNAT (regla 2108).
+func PlazoMaximoDias(tipo TipoComprobante) int {
+	if tipo == TipoFactura {
+		return 3
+	}
+	return 7
+}
+
+// ValidarPlazoEmision verifica que la fecha de emisión no exceda el plazo máximo permitido por SUNAT respecto a hoy.
+// Extrae Y/M/D directamente sin convertir de zona horaria porque pgx lee columnas DATE como 00:00 UTC.
+func ValidarPlazoEmision(tipo TipoComprobante, fechaEmision, hoy time.Time) error {
+	if fechaEmision.IsZero() {
+		return nil
+	}
+	fy, fm, fd := fechaEmision.Date()
+	hy, hm, hd := hoy.Date()
+	fUTC := time.Date(fy, fm, fd, 0, 0, 0, 0, time.UTC)
+	hUTC := time.Date(hy, hm, hd, 0, 0, 0, 0, time.UTC)
+	dias := int(hUTC.Sub(fUTC).Hours() / 24)
+	maxDias := PlazoMaximoDias(tipo)
+	if dias > maxDias {
+		return errVal("la fecha de emisión (%s) excede el plazo máximo de %d días permitido por SUNAT (código 2108)",
+			fUTC.Format(time.DateOnly), maxDias)
+	}
+	return nil
+}
+
+// enRango: un porcentaje en (0, 100]; más de 100 dejaría el neto pendiente negativo.
+func enRango(p decimal.Decimal) bool { return p.IsPositive() && !p.GreaterThan(cien) }
 
 func errVal(format string, a ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrValidacion}, a...)...)
@@ -151,12 +209,30 @@ func (c Comprobante) ValidarEstructura() error {
 		default:
 			return errVal("la nota solo puede referenciar factura o boleta")
 		}
+		if len(c.Referencia.Serie) != 4 || c.Referencia.Correlativo <= 0 {
+			return errVal("la nota requiere serie y correlativo del comprobante modificado")
+		}
 	}
 	if !strings.HasPrefix(c.Serie, letra) {
 		return errVal("la serie %q debe empezar con %s", c.Serie, letra)
 	}
 	if _, ok := TiposDocIdentidad[c.Cliente.TipoDoc]; !ok {
 		return errVal("tipo de documento del cliente %q inválido", c.Cliente.TipoDoc)
+	}
+	// Lo mismo que exige la UI: un POS que se salte estas reglas gastaría un número en un CPE que SUNAT rechaza.
+	switch doc := c.Cliente.NumDoc; {
+	case c.Cliente.TipoDoc == "6" && !ValidarRUC(doc):
+		return errVal("el RUC del cliente debe tener 11 dígitos y dígito verificador válido")
+	case c.Cliente.TipoDoc == "1" && !dniRe.MatchString(doc):
+		return errVal("el DNI del cliente debe tener 8 dígitos")
+	case c.Cliente.TipoDoc != "0" && strings.TrimSpace(doc) == "":
+		return errVal("falta el número de documento del cliente")
+	case strings.TrimSpace(c.Cliente.Nombre) == "":
+		return errVal("falta el nombre o razón social del cliente")
+	case utf8.RuneCountInString(c.Cliente.Nombre) > 1500:
+		return errVal("el nombre del cliente supera los 1500 caracteres")
+	case utf8.RuneCountInString(c.Cliente.Direccion) > 500:
+		return errVal("la dirección del cliente supera los 500 caracteres")
 	}
 	if e := c.Cliente.Email; e != "" {
 		// Un correo inválido haría que APISUNAT rechace el envío y el CPE quede en ERROR sin llegar a SUNAT.
@@ -191,8 +267,8 @@ func (c Comprobante) ValidarEstructura() error {
 		if _, ok := CodigosDetraccion[d.Codigo]; !ok {
 			return errVal("código de detracción %q inválido", d.Codigo)
 		}
-		if !d.Porcentaje.IsPositive() {
-			return errVal("el porcentaje de detracción debe ser mayor a 0")
+		if !enRango(d.Porcentaje) {
+			return errVal("el porcentaje de detracción debe ser mayor a 0 y hasta 100")
 		}
 		if strings.TrimSpace(d.CuentaBN) == "" {
 			return errVal("la detracción requiere la cuenta del Banco de la Nación")
@@ -207,12 +283,12 @@ func (c Comprobante) ValidarEstructura() error {
 		if _, ok := CodigosPercepcion[p.Codigo]; !ok {
 			return errVal("código de percepción %q inválido", p.Codigo)
 		}
-		if !p.Porcentaje.IsPositive() {
-			return errVal("el porcentaje de percepción debe ser mayor a 0")
+		if !enRango(p.Porcentaje) {
+			return errVal("el porcentaje de percepción debe ser mayor a 0 y hasta 100")
 		}
 	}
-	if r := c.Retencion; r != nil && !r.Porcentaje.IsPositive() {
-		return errVal("el porcentaje de retención debe ser mayor a 0")
+	if r := c.Retencion; r != nil && !enRango(r.Porcentaje) {
+		return errVal("el porcentaje de retención debe ser mayor a 0 y hasta 100")
 	}
 	if c.Moneda != "PEN" && !(c.Moneda == "USD" && c.TipoCambio.IsPositive()) {
 		return errVal("moneda %q inválida o USD sin tipo de cambio", c.Moneda)
@@ -235,6 +311,15 @@ func (c Comprobante) ValidarEstructura() error {
 	for i, it := range c.Items {
 		if !it.Cantidad.IsPositive() {
 			return errVal("ítem %d: cantidad debe ser mayor a 0", i+1)
+		}
+		if strings.TrimSpace(it.Descripcion) == "" {
+			return errVal("ítem %d: falta la descripción", i+1)
+		}
+		if utf8.RuneCountInString(it.Descripcion) > 500 {
+			return errVal("ítem %d: la descripción supera los 500 caracteres", i+1)
+		}
+		if !UnidadMedidaValida(it.Unidad) {
+			return errVal("ítem %d: unidad de medida %q inválida (Catálogo 03)", i+1, it.Unidad)
 		}
 		if _, ok := Afectaciones[string(it.Afectacion)]; !ok {
 			return errVal("ítem %d: afectación %q inválida", i+1, it.Afectacion)

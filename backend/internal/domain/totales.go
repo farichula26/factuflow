@@ -1,6 +1,10 @@
 package domain
 
-import "github.com/shopspring/decimal"
+import (
+	"strings"
+
+	"github.com/shopspring/decimal"
+)
 
 var umbralPEN = decimal.NewFromInt(700)
 
@@ -31,14 +35,16 @@ func Calcular(c Comprobante, tasaIGV decimal.Decimal) (Totales, error) {
 		case AfectacionGravado:
 			l.IGV = l.ValorVenta.Mul(tasaIGV).Round(2)
 			t.Gravada = t.Gravada.Add(l.ValorVenta)
+			t.IGV = t.IGV.Add(l.IGV)
 		case AfectacionExonerado:
 			t.Exonerada = t.Exonerada.Add(l.ValorVenta)
 		case AfectacionInafecto:
 			t.Inafecta = t.Inafecta.Add(l.ValorVenta)
 		}
 		l.Total = l.ValorVenta.Add(l.IGV)
-		// SUNAT 3270: el precio unitario (con tributos) sale del valor de venta ya descontado.
-		l.PrecioUnitario = l.Total.DivRound(it.Cantidad, 2)
+		// SUNAT 3270: el precio unitario (con tributos) sale del valor de venta ya descontado, con hasta 10 decimales UBL sin ceros finales sobrantes.
+		pu := strings.TrimRight(strings.TrimRight(l.Total.DivRound(it.Cantidad, 10).StringFixed(10), "0"), ".")
+		l.PrecioUnitario = decimal.RequireFromString(pu)
 		t.Lineas = append(t.Lineas, l)
 	}
 
@@ -55,7 +61,9 @@ func Calcular(c Comprobante, tasaIGV decimal.Decimal) (Totales, error) {
 				t.DescuentoGlobal.StringFixed(2), t.Gravada.StringFixed(2))
 		}
 	}
-	t.IGV = t.Gravada.Sub(t.DescuentoGlobal).Mul(tasaIGV).Round(2)
+	if t.DescuentoGlobal.IsPositive() {
+		t.IGV = t.Gravada.Sub(t.DescuentoGlobal).Mul(tasaIGV).Round(2)
+	}
 	t.Total = t.Gravada.Sub(t.DescuentoGlobal).Add(t.Exonerada).Add(t.Inafecta).Add(t.IGV)
 
 	tc := uno
@@ -127,6 +135,8 @@ func (c Comprobante) Validar(tasaIGV decimal.Decimal) (Totales, error) {
 			return Totales{}, errVal("ítem %d: descuento excede el valor del ítem", i+1)
 		case !bruto.Sub(it.Descuento).Round(2).IsPositive():
 			return Totales{}, errVal("ítem %d: valor de venta debe ser mayor a 0", i+1)
+		case it.Descuento.IsPositive() && bruto.IsPositive() && it.Descuento.DivRound(bruto, 5).IsZero():
+			return Totales{}, errVal("ítem %d: descuento demasiado pequeño para el factor UBL", i+1)
 		}
 	}
 	for _, q := range c.Cuotas {
@@ -141,8 +151,14 @@ func (c Comprobante) Validar(tasaIGV decimal.Decimal) (Totales, error) {
 	if err != nil {
 		return t, err
 	}
+	if c.DescuentoGlobal.IsPositive() && t.Gravada.IsPositive() && c.DescuentoGlobal.DivRound(t.Gravada, 5).IsZero() {
+		return t, errVal("descuento global demasiado pequeño para el factor UBL")
+	}
 	if !t.Total.IsPositive() {
 		return t, errVal("el total debe ser mayor a 0")
+	}
+	if c.FormaPago == "Credito" && !t.NetoPendiente.IsPositive() {
+		return t, errVal("pago a crédito requiere neto pendiente mayor a 0")
 	}
 	if c.Tipo == TipoBoleta && c.Cliente.TipoDoc == "0" {
 		tc := decimal.NewFromInt(1)

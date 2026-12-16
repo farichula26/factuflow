@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/farid/factuflow/internal/domain"
 	"github.com/farid/factuflow/internal/repository"
 )
 
@@ -29,12 +30,13 @@ type totalesEstDTO struct {
 }
 
 type errorDTO struct {
-	Codigo        string    `json:"codigo"`
-	Tipo          string    `json:"tipo"`
-	Cantidad      int       `json:"cantidad"`
-	Comprobantes  int       `json:"comprobantes"`
-	UltimoMensaje string    `json:"ultimo_mensaje"`
-	UltimaVez     time.Time `json:"ultima_vez"`
+	Codigo             string    `json:"codigo"`
+	DescripcionOficial string    `json:"descripcion_oficial,omitempty"`
+	Tipo               string    `json:"tipo"`
+	Cantidad           int       `json:"cantidad"`
+	Comprobantes       int       `json:"comprobantes"`
+	UltimoMensaje      string    `json:"ultimo_mensaje"`
+	UltimaVez          time.Time `json:"ultima_vez"`
 }
 
 type dimensionDTO struct {
@@ -52,7 +54,7 @@ type caidaDTO struct {
 
 // estadisticas: GET /api/estadisticas?desde&hasta&agrupar=dia|semana|mes (por defecto, el mes en curso en Lima).
 func (s *Server) estadisticas(w http.ResponseWriter, r *http.Request) {
-	hasta := hoy()
+	hasta := s.hoy()
 	desde := time.Date(hasta.Year(), hasta.Month(), 1, 0, 0, 0, 0, lima)
 	q := r.URL.Query()
 	for _, p := range []struct {
@@ -113,7 +115,7 @@ func (s *Server) estadisticas(w http.ResponseWriter, r *http.Request) {
 
 	errores := make([]errorDTO, len(e.Errores))
 	for i, x := range e.Errores {
-		errores[i] = errorDTO{x.Codigo, x.Tipo, x.Cantidad, x.Comprobantes, x.UltimoMensaje, x.UltimaVez}
+		errores[i] = errorDTO{x.Codigo, domain.DescripcionCodigoSUNAT(x.Codigo), x.Tipo, x.Cantidad, x.Comprobantes, x.UltimoMensaje, x.UltimaVez}
 	}
 	caidas, caido, disponibilidad := resumirCaidas(e.Caidas, desde, hasta.AddDate(0, 0, 1), time.Now())
 	tm := e.Tiempos

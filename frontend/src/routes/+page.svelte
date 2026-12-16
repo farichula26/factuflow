@@ -4,6 +4,7 @@
 	import CpeDrawer from '$lib/components/CpeDrawer.svelte';
 	import { fechaLima } from '$lib/fechas';
 	import { sseStore } from '$lib/sse.svelte';
+	import { throttle } from '$lib/throttle';
 	import type { CPEResponse, KPIsResponse, ResilienciaResponse, SerieDTO } from '$lib/types';
 
 	let kpis = $state<KPIsResponse | null>(null);
@@ -52,13 +53,13 @@
 		}
 	}
 
+	// Cada CPE emite ~4 eventos y cargar() son 4 endpoints pesados: una ráfaga del POS no debe multiplicarlos.
+	const recargar = throttle(() => cargar(), 2000);
+
 	$effect(() => {
 		if (!desde && !hasta) rangoMesActual();
 		cargar();
-		const unsub = sseStore.subscribe(() => {
-			cargar();
-		});
-		return unsub;
+		return sseStore.subscribe(() => recargar());
 	});
 
 	const seriesBloqueadas = $derived(series.filter((s) => s.bloqueada));

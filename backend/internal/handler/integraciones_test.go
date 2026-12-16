@@ -143,6 +143,20 @@ func TestIdempotencia(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("ui con la misma clave: %d %s", rec.Code, rec.Body)
 	}
+	// La UI reintenta tras perder la respuesta: mismo CPE, sin otro número.
+	antes = ultimoCorrelativo(t, s)
+	req = httptest.NewRequest(http.MethodPost, "/api/cpe", strings.NewReader(factura))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "venta-1")
+	req.AddCookie(ck)
+	rec2 := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec2, req)
+	var u1, u2 struct{ ID string }
+	decode(t, rec, &u1)
+	decode(t, rec2, &u2)
+	if rec2.Code != http.StatusOK || u1.ID != u2.ID || ultimoCorrelativo(t, s) != antes {
+		t.Fatalf("reintento ui: %d %s (ids %s / %s)", rec2.Code, rec2.Body, u1.ID, u2.ID)
+	}
 	if rec := doKey(t, s, http.MethodPost, "/api/cpe", factura, key, "Idempotency-Key", strings.Repeat("x", 101)); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("clave larga: %d", rec.Code)
 	}

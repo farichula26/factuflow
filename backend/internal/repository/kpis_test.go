@@ -59,6 +59,52 @@ func TestKPIs(t *testing.T) {
 	}
 }
 
+func TestKPIsRestaNotasDeCredito(t *testing.T) {
+	r, _ := nuevoRepo(t)
+	ctx := context.Background()
+	idNC, _, err := r.UpsertSerie(ctx, domain.TipoNotaCredito, "FC01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReconciliarSerie(ctx, idNC, 0); err != nil {
+		t.Fatal(err)
+	}
+	dia := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
+	c, tot := muestra()
+	c.FormaPago, c.Cuotas, c.Detraccion, c.FechaEmision = "Contado", nil, nil, dia(10)
+	tot.Total = d("100")
+	f, err := crear(r, c, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Transicionar(ctx, f.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado, Cambios{}, Intento{Op: "poll"}); err != nil {
+		t.Fatal(err)
+	}
+
+	nc := c
+	nc.Tipo, nc.Serie = domain.TipoNotaCredito, "FC01"
+	nc.Referencia = &domain.Referencia{Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01", MotivoDesc: "Anulación"}
+	tot.Total = d("30")
+	nota, err := crear(r, nc, tot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Transicionar(ctx, nota.ID, []domain.Estado{domain.EstadoEncolado}, domain.EstadoAceptado, Cambios{}, Intento{Op: "poll"}); err != nil {
+		t.Fatal(err)
+	}
+
+	k, err := r.KPIs(ctx, dia(1), dia(15))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Cantidad != 2 || !k.TotalPEN.Equal(d("70")) {
+		t.Fatalf("esperaba 2 documentos y neto 70.00 PEN, got cant=%d pen=%s", k.Cantidad, k.TotalPEN)
+	}
+	if len(k.PorDia) != 1 || !k.PorDia[0].Total.Equal(d("70")) {
+		t.Fatalf("por_dia = %+v, want neto 70", k.PorDia)
+	}
+}
+
 func TestResiliencia(t *testing.T) {
 	r, _ := nuevoRepo(t)
 	ctx := context.Background()

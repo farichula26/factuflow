@@ -9,11 +9,20 @@ import (
 	"slices"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/farid/factuflow/internal/domain"
 	"github.com/farid/factuflow/internal/provider"
 	"github.com/farid/factuflow/internal/repository"
 )
+
+var lima = func() *time.Location {
+	l, err := time.LoadLocation("America/Lima")
+	if err != nil {
+		panic(err)
+	}
+	return l
+}()
 
 type Store interface {
 	Obtener(ctx context.Context, id string) (domain.Comprobante, domain.Totales, error)
@@ -45,8 +54,9 @@ type Processor struct {
 	Ladder   Ladder
 	Now      func() time.Time
 	Notify   func(Evento)
-	Lease    time.Duration // 0 → defaultLease
-	Salud    *Salud        // nil → no se publica el estado de APISUNAT
+	OnFinal  func(id string) // se invoca cuando un CPE llega a estado final con XML/CDR por archivar
+	Lease    time.Duration   // 0 → defaultLease
+	Salud    *Salud          // nil → no se publica el estado de APISUNAT
 }
 
 // Handle procesa un Envelope. Devuelve error solo ante fallos de BD (el consumidor no hace commit y reintenta);
@@ -127,6 +137,12 @@ func (p *Processor) send(ctx context.Context, env Envelope, c domain.Comprobante
 		return p.pendiente(ctx, c.ID, fileName, d.ID, nivel, now, msDesde(start), "adoptado")
 	}
 
+	if err := domain.ValidarPlazoEmision(c.Tipo, c.FechaEmision, p.now().In(lima)); err != nil {
+		in := repository.Intento{Op: "send", Nivel: nivel, Resultado: "plazo_vencido", Codigos: []string{"2108"}, Error: err.Error(), DuracionMs: msDesde(start)}
+		_, terr := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoEnviando}, domain.EstadoError, repository.Cambios{}, in)
+		return Next{}, terr
+	}
+
 	docID, err := p.Provider.Send(pctx, fileName, body, c.Cliente.Email)
 	in := repository.Intento{Op: "send", Nivel: nivel, HTTPStatus: httpStatus(err), DuracionMs: msDesde(start)}
 	if err == nil {
@@ -203,7 +219,13 @@ func (p *Processor) poll(ctx context.Context, env Envelope, c domain.Comprobante
 		in.Codigos = domain.CodigosSUNAT(append(slices.Clone(d.Faults), d.Notes...))
 		in.SUNAT = sunatJSON(d.Faults, d.Notes)
 		set := repository.Cambios{XMLURL: ptr(d.XMLURL), CDRURL: ptr(d.CDRURL), Notas: jsonList(d.Notes), Faults: jsonList(d.Faults)}
-		_, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoPendiente}, domain.Estado(d.Status), set, in)
+		if d.XMLURL != "" || d.CDRURL != "" {
+			set.ArchivosEstado = ptr("PENDIENTE")
+		}
+		ok, err := p.transicionar(ctx, c.ID, fileName, []domain.Estado{domain.EstadoPendiente}, domain.Estado(d.Status), set, in)
+		if err == nil && ok && p.OnFinal != nil && set.ArchivosEstado != nil {
+			p.OnFinal(c.ID)
+		}
 		return Next{}, err
 	}
 	in.Resultado = "pendiente"

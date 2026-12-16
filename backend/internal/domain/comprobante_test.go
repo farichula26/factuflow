@@ -20,7 +20,7 @@ func facturaValida() Comprobante {
 	return Comprobante{
 		Tipo: TipoFactura, Serie: "F001", Correlativo: 1, FechaEmision: time.Now(),
 		Moneda: "PEN", FormaPago: "Contado",
-		Cliente: Cliente{TipoDoc: "6", NumDoc: "20123456789", Nombre: "ACME SAC"},
+		Cliente: Cliente{TipoDoc: "6", NumDoc: "20100070970", Nombre: "ACME SAC"},
 		Items: []Item{{Descripcion: "x", Unidad: "NIU", Cantidad: decimal.NewFromInt(1),
 			ValorUnitario: decimal.NewFromInt(100), Afectacion: AfectacionGravado}},
 	}
@@ -41,7 +41,9 @@ func TestValidarEstructura(t *testing.T) {
 		{"factura valida", func(c *Comprobante) {}, false, ""},
 		{"factura serie B", func(c *Comprobante) { c.Serie = "B001" }, true, ""},
 		{"boleta serie F", func(c *Comprobante) { c.Tipo = TipoBoleta; c.Cliente = Cliente{TipoDoc: "0"} }, true, ""},
-		{"boleta valida", func(c *Comprobante) { c.Tipo = TipoBoleta; c.Serie = "B001"; c.Cliente = Cliente{TipoDoc: "0"} }, false, ""},
+		{"boleta valida", func(c *Comprobante) {
+			c.Tipo, c.Serie, c.Cliente = TipoBoleta, "B001", Cliente{TipoDoc: "0", NumDoc: "-", Nombre: "CLIENTES VARIOS"}
+		}, false, ""},
 		{"NC sin referencia", func(c *Comprobante) { c.Tipo = TipoNotaCredito }, true, ""},
 		{"NC valida", ncF, false, ""},
 		{"retencion con detraccion", func(c *Comprobante) {
@@ -93,11 +95,16 @@ func TestValidarEstructura(t *testing.T) {
 			c.Detraccion.CuentaBN = " "
 		}, true, "Banco de la Nación"},
 		{"detraccion medio pago invalido", func(c *Comprobante) {
-			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000", MedioPago: "002"}
+			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000", MedioPago: "998"}
 		}, true, "medio de pago de detracción"},
 		{"detraccion medio pago valido", func(c *Comprobante) {
 			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000", MedioPago: "003"}
 		}, false, ""},
+		{"RUC modulo 11 invalido", func(c *Comprobante) { c.Cliente.NumDoc = "20123456789" }, true, "dígito verificador"},
+		{"RUC prefijo invalido", func(c *Comprobante) { c.Cliente.NumDoc = "99100070970" }, true, "dígito verificador"},
+		{"unidad catalogo 03 invalida", func(c *Comprobante) { c.Items[0].Unidad = "XXXX" }, true, "unidad de medida"},
+		{"direccion supera 500", func(c *Comprobante) { c.Cliente.Direccion = strings.Repeat("a", 501) }, true, "500 caracteres"},
+		{"descripcion item supera 500", func(c *Comprobante) { c.Items[0].Descripcion = strings.Repeat("b", 501) }, true, "500 caracteres"},
 		{"detraccion porcentaje cero", func(c *Comprobante) {
 			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: decimal.NewFromInt(12), CuentaBN: "00-000-000000"}
 			c.Detraccion.Porcentaje = decimal.Zero
@@ -123,6 +130,22 @@ func TestValidarEstructura(t *testing.T) {
 			ncF(c)
 			c.Tipo, c.Referencia.MotivoCodigo, c.Retencion = TipoNotaDebito, "02", &Retencion{Porcentaje: decimal.NewFromInt(3)}
 		}, true, "la nota no admite"},
+		// Reglas que ya exige la UI y que un POS podría saltarse (el número se gastaría en un CPE que SUNAT rechaza).
+		{"RUC de 10 digitos", func(c *Comprobante) { c.Cliente.NumDoc = "2012345678" }, true, "RUC del cliente"},
+		{"DNI de 7 digitos", func(c *Comprobante) {
+			c.Tipo, c.Serie, c.Cliente = TipoBoleta, "B001", Cliente{TipoDoc: "1", NumDoc: "1234567", Nombre: "ANA"}
+		}, true, "DNI del cliente"},
+		{"DNI valido", func(c *Comprobante) {
+			c.Tipo, c.Serie, c.Cliente = TipoBoleta, "B001", Cliente{TipoDoc: "1", NumDoc: "12345678", Nombre: "ANA"}
+		}, false, ""},
+		{"pasaporte sin numero", func(c *Comprobante) {
+			c.Tipo, c.Serie, c.Cliente = TipoBoleta, "B001", Cliente{TipoDoc: "7", Nombre: "ANA"}
+		}, true, "número de documento"},
+		{"cliente sin nombre", func(c *Comprobante) { c.Cliente.Nombre = "  " }, true, "nombre o razón social"},
+		{"item sin descripcion", func(c *Comprobante) { c.Items[0].Descripcion = "" }, true, "descripción"},
+		{"NC sin correlativo referenciado", func(c *Comprobante) { ncF(c); c.Referencia.Correlativo = 0 }, true, "serie y correlativo"},
+		{"retencion mayor a 100", func(c *Comprobante) { c.Retencion = &Retencion{Porcentaje: decimal.NewFromInt(300)} }, true, "hasta 100"},
+		{"percepcion 100 valida", func(c *Comprobante) { c.Percepcion = &Percepcion{Codigo: "51", Porcentaje: decimal.NewFromInt(100)} }, false, ""},
 		{"NC con percepcion", func(c *Comprobante) {
 			ncF(c)
 			c.Percepcion = &Percepcion{Codigo: "51", Porcentaje: decimal.NewFromInt(2)}
@@ -179,5 +202,40 @@ func TestValidarCorreo(t *testing.T) {
 		if tt.wantErr != (err != nil) || (err != nil && !errors.Is(err, ErrValidacion)) {
 			t.Errorf("email %q: err = %v, wantErr %v", tt.email, err, tt.wantErr)
 		}
+	}
+}
+
+func TestValidarRUCMódulo11(t *testing.T) {
+	for _, okRUC := range []string{"20100070970", "20100066603"} {
+		if !ValidarRUC(okRUC) {
+			t.Errorf("ValidarRUC(%q) = false, want true", okRUC)
+		}
+	}
+	for _, badRUC := range []string{"20123456789", "30100070970", "20100070971", "123"} {
+		if ValidarRUC(badRUC) {
+			t.Errorf("ValidarRUC(%q) = true, want false", badRUC)
+		}
+	}
+}
+
+func TestValidarPlazoEmision(t *testing.T) {
+	lima := time.FixedZone("America/Lima", -5*3600)
+	hoy := time.Date(2026, 12, 16, 19, 30, 0, 0, lima)
+	// Simula pgx leyendo columna DATE (00:00 UTC): 2026-12-13 -> 3 días atrás (válido para Factura).
+	f3d := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	if err := ValidarPlazoEmision(TipoFactura, f3d, hoy); err != nil {
+		t.Fatalf("factura a 3 días debe ser válida: %v", err)
+	}
+	// 4 días atrás -> excede 3 días en Factura, pero válido en Boleta (7 días).
+	f4d := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	if err := ValidarPlazoEmision(TipoFactura, f4d, hoy); !errors.Is(err, ErrValidacion) {
+		t.Fatalf("factura a 4 días debe fallar con ErrValidacion, got %v", err)
+	}
+	if err := ValidarPlazoEmision(TipoBoleta, f4d, hoy); err != nil {
+		t.Fatalf("boleta a 4 días debe ser válida: %v", err)
+	}
+	f8d := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	if err := ValidarPlazoEmision(TipoBoleta, f8d, hoy); !errors.Is(err, ErrValidacion) {
+		t.Fatalf("boleta a 8 días debe fallar, got %v", err)
 	}
 }

@@ -112,6 +112,9 @@
 				</h2>
 				<span class={badgeClassEstado(cpe.estado)}>{cpe.estado}</span>
 				<span class="badge badge-neutral font-mono-num">v{cpe.version}</span>
+				{#if cpe.archivos_estado === 'ARCHIVADO'}
+					<span class="badge badge-ok" title="XML/CDR respaldados localmente en BD y disco">Archivado local</span>
+				{/if}
 			</div>
 			<p class="mt-1 text-xs text-[var(--ink-muted)]">
 				{TIPOS_COMPROBANTE[cpe.tipo] ?? cpe.tipo} · <span class="font-mono-num">{cpe.file_name}</span>
@@ -260,6 +263,9 @@
 				<p class="font-mono-num text-[var(--ink-secondary)]">
 					Doc {cpe.cliente.tipo_doc}: {cpe.cliente.num_doc}
 				</p>
+				{#if cpe.cliente.direccion}
+					<p class="text-[var(--ink-muted)]">{cpe.cliente.direccion}</p>
+				{/if}
 				{#if cpe.cliente.email}
 					<p class="text-[var(--ink-muted)]">{cpe.cliente.email}</p>
 				{/if}
@@ -275,6 +281,12 @@
 						{cpe.moneda}{cpe.tipo_cambio ? ` (TC ${cpe.tipo_cambio})` : ''} · {cpe.forma_pago}
 					</span>
 				</div>
+				{#if cpe.digest_value}
+					<div class="flex justify-between gap-2">
+						<span class="text-[var(--ink-muted)]">Hash XML</span>
+						<span class="font-mono-num truncate text-[11px]" title={cpe.digest_value}>{cpe.digest_value}</span>
+					</div>
+				{/if}
 				{#if cpe.referencia}
 					<div class="flex justify-between">
 						<span class="text-[var(--ink-muted)]">Referencia</span>

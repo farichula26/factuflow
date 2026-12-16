@@ -44,8 +44,24 @@ type Server struct {
 	Validator *sunatvalidator.Client
 	Agent     *agent.Copilot
 	Salud     *kafka.Salud // nil → resiliencia informa apisunat_caida_desde: null
+	BuildBody func(domain.Comprobante, domain.Totales) ([]byte, error)
+	Hoy       func() time.Time
 
 	throttle throttle
+}
+
+func (s *Server) hoy() time.Time {
+	if s.Hoy != nil {
+		return s.Hoy()
+	}
+	return hoy()
+}
+
+func (s *Server) buildBody(c domain.Comprobante, t domain.Totales) ([]byte, error) {
+	if s.BuildBody != nil {
+		return s.BuildBody(c, t)
+	}
+	return json.Marshal(map[string]any{"tipo": c.Tipo, "serie": c.Serie, "correlativo": c.Correlativo})
 }
 
 func New(cfg config.Config, repo *repository.Repo, p provider.InvoicingProvider, hub *Hub, adm *kadm.Client) *Server {

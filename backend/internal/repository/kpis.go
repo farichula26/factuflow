@@ -22,9 +22,11 @@ type KPIs struct {
 	PorDia             []TotalDia      // ACEPTADO por fecha de emisión
 }
 
-// KPIs resume los CPE con fecha_emision en [desde, hasta].
+// KPIs resume los CPE con fecha_emision en [desde, hasta] (las Notas de Crédito 07 restan en importes).
 func (r *Repo) KPIs(ctx context.Context, desde, hasta time.Time) (KPIs, error) {
-	rows, err := r.Pool.Query(ctx, `SELECT estado, moneda, fecha_emision, count(*), sum(total), sum(round(total*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2))
+	rows, err := r.Pool.Query(ctx, `SELECT estado, moneda, fecha_emision, count(*),
+		sum(CASE WHEN tipo='07' THEN -total ELSE total END),
+		sum(round((CASE WHEN tipo='07' THEN -total ELSE total END)*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2))
 		FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1,2,3 ORDER BY 3`, desde, hasta)
 	if err != nil {
 		return KPIs{}, fmt.Errorf("kpis: %w", err)

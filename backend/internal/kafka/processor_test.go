@@ -86,6 +86,9 @@ func (s *fakeStore) Transicionar(_ context.Context, _ string, desde []domain.Est
 	if set.CDRURL != nil {
 		s.c.CDRURL = *set.CDRURL
 	}
+	if set.ArchivosEstado != nil {
+		s.c.ArchivosEstado = *set.ArchivosEstado
+	}
 	if set.Notas != nil {
 		s.notas = set.Notas
 	}
@@ -781,5 +784,42 @@ func TestProcessorCaidaRegistraUnaVez(t *testing.T) {
 	}
 	if st.caidasCerradas != 1 {
 		t.Fatalf("cerradas = %d", st.caidasCerradas)
+	}
+}
+
+func TestProcessorPlazoVencidoBloqueaSendPeroAdoptaExistente(t *testing.T) {
+	st, pv := newFakeStore(domain.EstadoEncolado), mock.New()
+	st.c.FechaEmision = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) // >3 días antes de t0 (2026-12-09)
+	p, _ := newProcessor(st, pv)
+	n, err := p.Handle(context.Background(), sendEnv())
+	if err != nil || n.Topic != "" || st.c.Estado != domain.EstadoError || len(pv.Sends) != 0 {
+		t.Fatalf("vencido debe pasar a ERROR sin Send: next=%+v estado=%s sends=%d err=%v", n, st.c.Estado, len(pv.Sends), err)
+	}
+	u := st.intentos[len(st.intentos)-1]
+	if u.Resultado != "plazo_vencido" || !slices.Equal(u.Codigos, []string{"2108"}) {
+		t.Fatalf("intento = %+v", u)
+	}
+
+	// Si ya existía en APISUNAT aunque venciera, FindBySerieNumero lo adopta y sigue el poll.
+	st2, pv2 := newFakeStore(domain.EstadoEncolado), mock.New()
+	st2.c.FechaEmision = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	pv2.Docs["doc-prev"] = provider.Documento{ID: "doc-prev", Status: provider.Pendiente, FileName: "20123456789-01-F001-00000007"}
+	p2, _ := newProcessor(st2, pv2)
+	n2, err := p2.Handle(context.Background(), sendEnv())
+	if err != nil || n2.Env.Op != "poll" || st2.c.Estado != domain.EstadoPendiente || st2.c.ProviderDocumentID != "doc-prev" {
+		t.Fatalf("adopción falló: next=%+v estado=%s prov=%s err=%v", n2, st2.c.Estado, st2.c.ProviderDocumentID, err)
+	}
+}
+
+func TestProcessorPollMarcaArchivosPendientesYDisparaOnFinal(t *testing.T) {
+	st, _, p := pollSetup(provider.Aceptado)
+	var triggered []string
+	p.OnFinal = func(id string) { triggered = append(triggered, id) }
+	first := t0
+	if _, err := p.Handle(context.Background(), Envelope{ComprobanteID: "c1", Op: "poll", FirstPollAt: &first}); err != nil {
+		t.Fatal(err)
+	}
+	if st.c.ArchivosEstado != "PENDIENTE" || !slices.Equal(triggered, []string{"c1"}) {
+		t.Fatalf("archivosEstado=%q triggered=%v", st.c.ArchivosEstado, triggered)
 	}
 }

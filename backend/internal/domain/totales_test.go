@@ -46,6 +46,13 @@ func TestCalcular(t *testing.T) {
 		}(), map[string]string{"IGV": "16.2", "Total": "106.2"}},
 		{"redondeo", base(it("3", "33.333333", g)),
 			map[string]string{"L0VV": "100", "IGV": "18", "Total": "118"}},
+		{"precio_unitario_fraccional_10dec", base(it("3", "10", g)),
+			map[string]string{"L0VV": "30", "IGV": "5.4", "Total": "35.4", "L0PU": "11.8"}},
+		{"precio_unitario_precision_ubl", base(it("3", "11.111111", g)),
+			map[string]string{"L0VV": "33.33", "IGV": "6", "Total": "39.33", "L0PU": "13.11"}},
+		{"suma_igv_lineas_sin_descuadre", base(it("1", "10.02", g), it("1", "10.02", g)),
+			// Cada línea tiene 10.02 * 0.18 = 1.8036 → 1.80; suma de líneas = 3.60 (vs 20.04 * 0.18 = 3.61)
+			map[string]string{"Gravada": "20.04", "IGV": "3.60", "Total": "23.64"}},
 		{"detraccion", func() Comprobante {
 			c := base(it("1", "1000", g))
 			c.Detraccion = &Detraccion{Codigo: "037", Porcentaje: d("12")}
@@ -156,6 +163,18 @@ func TestValidar(t *testing.T) {
 			c.Tipo, c.Cliente = TipoNotaCredito, Cliente{TipoDoc: "1", NumDoc: "12345678"}
 			c.Referencia = &Referencia{Tipo: TipoFactura, Serie: "F001", Correlativo: 1, MotivoCodigo: "01"}
 		}, "x", ""},
+		{"descuento_item_factor_ubl_cero", func(c *Comprobante) {
+			i := it("1", "1000000", g)
+			i.Descuento = d("0.01")
+			c.Items = []Item{i}
+		}, "x", "factor UBL"},
+		{"descuento_global_factor_ubl_cero", func(c *Comprobante) {
+			c.Items = []Item{it("1", "1000000", g)}
+			c.DescuentoGlobal = d("0.01")
+		}, "x", "factor UBL"},
+		{"cantidad_fraccional_precio_unitario_10dec", func(c *Comprobante) {
+			c.Items = []Item{it("1.5", "50", g)}
+		}, "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

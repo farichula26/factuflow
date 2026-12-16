@@ -18,7 +18,9 @@ import (
 	"github.com/twmb/franz-go/pkg/kadm"
 
 	"github.com/farid/factuflow/internal/agent"
+	"github.com/farid/factuflow/internal/archiver"
 	"github.com/farid/factuflow/internal/config"
+	"github.com/farid/factuflow/internal/domain"
 	"github.com/farid/factuflow/internal/handler"
 	"github.com/farid/factuflow/internal/kafka"
 	"github.com/farid/factuflow/internal/provider/apisunat"
@@ -81,11 +83,20 @@ func run() error {
 	if err := handler.VerificarSeries(ctx, repo, prov); err != nil {
 		return err
 	}
+	if err := handler.VerificarAmbiente(ctx, repo, prov.Production, cfg.APISUNATEnv); err != nil {
+		return err
+	}
 
 	hub := &handler.Hub{}
 	salud := &kafka.Salud{}
-	proc := &kafka.Processor{Store: repo, Provider: prov, Ladder: kafka.NewLadder(cfg.RetryDelays), Notify: hub.Publish, Salud: salud}
+	archWorker := archiver.New(repo, cfg.EmisorRUC, cfg.ArchiveDir, cfg.APISUNATBaseURL, nil)
+	proc := &kafka.Processor{Store: repo, Provider: prov, Ladder: kafka.NewLadder(cfg.RetryDelays), Notify: hub.Publish, OnFinal: archWorker.Trigger, Salud: salud}
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		archWorker.Run(ctx)
+	}()
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -102,8 +113,12 @@ func run() error {
 		}()
 	}
 
+	em := apisunat.Emisor{RUC: cfg.EmisorRUC, RazonSocial: cfg.EmisorRazonSocial, Direccion: cfg.EmisorDireccion, Ubigeo: cfg.EmisorUbigeo}
 	h := handler.New(cfg, repo, prov, hub, adm)
 	h.Salud = salud
+	h.BuildBody = func(c domain.Comprobante, t domain.Totales) ([]byte, error) {
+		return apisunat.BuildDocumentBody(c, t, em)
+	}
 	if cfg.GeminiAPIKey != "" {
 		ag, err := agent.New(ctx, cfg, repo, h.Validator)
 		if err != nil {

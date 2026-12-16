@@ -119,7 +119,7 @@ func crearCPE(t *testing.T, r *repository.Repo, topic string) domain.Comprobante
 	d := decimal.RequireFromString
 	it := domain.Item{Descripcion: "Servicio", Unidad: "ZZ", Cantidad: d("1"), ValorUnitario: d("100"), Afectacion: domain.AfectacionGravado}
 	c := domain.Comprobante{
-		Tipo: domain.TipoFactura, Serie: "F001", FechaEmision: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), Moneda: "PEN",
+		Tipo: domain.TipoFactura, Serie: "F001", FechaEmision: time.Now().UTC().Truncate(24 * time.Hour), Moneda: "PEN",
 		Cliente:   domain.Cliente{TipoDoc: "6", NumDoc: "20100070970", Nombre: "ACME SAC"},
 		Items:     []domain.Item{it},
 		FormaPago: "Contado",

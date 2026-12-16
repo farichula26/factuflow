@@ -82,7 +82,7 @@ func (r *Repo) serie(ctx context.Context, desde, hasta time.Time, trunc string) 
 			count(*) FILTER (WHERE estado='ACEPTADO') AS ac, count(*) FILTER (WHERE estado='RECHAZADO') AS re,
 			count(*) FILTER (WHERE estado='ERROR') AS er, count(*) FILTER (WHERE estado='EXCEPCION') AS ex,
 			count(*) FILTER (WHERE estado='DLQ') AS dl, count(*) FILTER (WHERE estado IN ('ENCOLADO','ENVIANDO','PENDIENTE')) AS pr,
-			sum(round(total*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2)) FILTER (WHERE estado='ACEPTADO') AS imp
+			sum(round((CASE WHEN tipo='07' THEN -total ELSE total END)*CASE WHEN moneda='USD' THEN COALESCE(tipo_cambio,1) ELSE 1 END,2)) FILTER (WHERE estado='ACEPTADO') AS imp
 			FROM comprobantes WHERE fecha_emision BETWEEN $1 AND $2 GROUP BY 1)
 		SELECT p.inicio, COALESCE(n,0), COALESCE(ac,0), COALESCE(re,0), COALESCE(er,0), COALESCE(ex,0), COALESCE(dl,0), COALESCE(pr,0), COALESCE(imp,0)
 		FROM p LEFT JOIN c USING (inicio) ORDER BY 1`, desde, hasta, trunc)

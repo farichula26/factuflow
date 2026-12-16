@@ -66,6 +66,32 @@ func VerificarSeries(ctx context.Context, repo *repository.Repo, p provider.Invo
 	return nil
 }
 
+// VerificarAmbiente compara APISUNAT_ENV con el ambiente del token (el mismo URL sirve DESARROLLO y PRODUCCIÓN y
+// solo el token decide): si no coinciden no se arranca, porque la UI rotularía como prueba CPE reales o al revés.
+// Si APISUNAT no responde o no hay series activas solo registra un warning.
+func VerificarAmbiente(ctx context.Context, repo *repository.Repo, production func(ctx context.Context, tipo, serie string) (bool, error), ambiente string) error {
+	series, err := repo.Series(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range series {
+		if !s.Activa {
+			continue
+		}
+		prod, err := production(ctx, string(s.Tipo), s.Serie)
+		if err != nil {
+			slog.Warn("no se pudo verificar el ambiente del token con APISUNAT", "err", err)
+			return nil
+		}
+		if prod != (ambiente == "PRODUCCION") {
+			return fmt.Errorf("APISUNAT_ENV=%s pero APISUNAT reporta production=%t para el token: corrija APISUNAT_ENV o APISUNAT_PERSONA_TOKEN", ambiente, prod)
+		}
+		return nil
+	}
+	slog.Warn("sin series activas: no se pudo verificar el ambiente del token con APISUNAT")
+	return nil
+}
+
 func (s *Server) listarSeries(w http.ResponseWriter, r *http.Request) {
 	ss, err := s.Repo.Series(r.Context())
 	if err != nil {

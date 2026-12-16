@@ -53,6 +53,31 @@ func TestVerificacionSeriesAlIniciar(t *testing.T) {
 	}
 }
 
+func TestVerificarAmbienteContraElToken(t *testing.T) {
+	s, _ := nuevoServer(t)
+	ctx := context.Background()
+	responde := func(prod bool, err error) func(context.Context, string, string) (bool, error) {
+		return func(context.Context, string, string) (bool, error) { return prod, err }
+	}
+	for _, c := range []struct {
+		ambiente string
+		prod     bool
+		err      error
+		falla    bool
+	}{
+		{"DESARROLLO", false, nil, false},
+		{"PRODUCCION", true, nil, false},
+		{"DESARROLLO", true, nil, true},  // token real rotulado como prueba
+		{"PRODUCCION", false, nil, true}, // ventas que nunca llegarían a SUNAT
+		{"PRODUCCION", false, errors.New("apisunat caído"), false},
+	} {
+		err := VerificarAmbiente(ctx, s.Repo, responde(c.prod, c.err), c.ambiente)
+		if (err != nil) != c.falla {
+			t.Errorf("%s con production=%t (err %v): %v", c.ambiente, c.prod, c.err, err)
+		}
+	}
+}
+
 func TestSeries(t *testing.T) {
 	s, m := nuevoServer(t)
 	ck := sesion(t, s)

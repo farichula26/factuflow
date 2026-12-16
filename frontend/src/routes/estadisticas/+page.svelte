@@ -396,8 +396,8 @@
 												</a>
 											</td>
 											<td><span class={badgeTipo[e.tipo]}>{nombreTipo[e.tipo]}</span></td>
-											<td class="max-w-[22rem] truncate text-[var(--ink-secondary)]" title={e.ultimo_mensaje}>
-												{e.ultimo_mensaje || '—'}
+											<td class="max-w-[22rem] truncate text-[var(--ink-secondary)]" title={e.descripcion_oficial || e.ultimo_mensaje}>
+												{e.descripcion_oficial || e.ultimo_mensaje || '—'}
 											</td>
 											<td class="num">
 												<div class="flex items-center justify-end gap-2">

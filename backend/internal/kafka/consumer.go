@@ -53,11 +53,6 @@ func Consumidores(brokers []string, proc *Processor, producer *kgo.Client, colas
 	return out
 }
 
-// DLQConsumer consume cpe.dlq solo para registrar: el Processor ya dejó el CPE en estado DLQ.
-func DLQConsumer(brokers []string) *Consumer {
-	return &Consumer{Brokers: brokers, Group: Colas[4].Group, Topic: Colas[4].Topic}
-}
-
 // Run consume hasta que ctx se cancele. Solo devuelve error si no puede crear el cliente.
 func (c *Consumer) Run(ctx context.Context) error {
 	var mu sync.Mutex

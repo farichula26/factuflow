@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -42,4 +43,15 @@ func (r *Repo) MarcarPublicados(ctx context.Context, tx pgx.Tx, ids []int64) err
 		return fmt.Errorf("marcar publicados: %w", err)
 	}
 	return nil
+}
+
+// PurgarOutbox borra hasta limit mensajes publicados hace más de antiguedad (solo sirven hasta llegar a Kafka), los
+// más antiguos primero por id: el índice de la PK encuentra el lote sin recorrer la tabla. Nunca toca los pendientes.
+func (r *Repo) PurgarOutbox(ctx context.Context, antiguedad time.Duration, limit int) (int64, error) {
+	tag, err := r.Pool.Exec(ctx, `DELETE FROM outbox WHERE id IN (SELECT id FROM outbox
+		WHERE published_at < now() - $1 * interval '1 millisecond' ORDER BY id LIMIT $2)`, antiguedad.Milliseconds(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("purgar outbox: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }

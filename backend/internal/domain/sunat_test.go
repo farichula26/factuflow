@@ -59,3 +59,44 @@ func TestCodigoJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogoCodigosRetornoSUNAT(t *testing.T) {
+	if len(codigosRetorno) < 2000 {
+		t.Fatalf("codigosRetorno cargados = %d, esperaba >= 2000", len(codigosRetorno))
+	}
+	if len(UnidadesMedida) < 2000 {
+		t.Fatalf("UnidadesMedida cargadas = %d, esperaba >= 2000", len(UnidadesMedida))
+	}
+	if !UnidadMedidaValida("NIU") || !UnidadMedidaValida("ZZ") || UnidadMedidaValida("NO_EXISTE") {
+		t.Error("UnidadMedidaValida no validó correctamente")
+	}
+	if got := NormalizarCodigoSUNAT(" 100 "); got != "0100" {
+		t.Errorf("NormalizarCodigoSUNAT = %q", got)
+	}
+	if desc := DescripcionCodigoSUNAT("2108"); desc == "" {
+		t.Error("DescripcionCodigoSUNAT(2108) vacía")
+	}
+	if desc := DescripcionCodigoSUNAT("100"); desc == "" {
+		t.Error("DescripcionCodigoSUNAT(100) vacía tras normalizar")
+	}
+	casesTipo := map[string]string{
+		"0000": "aceptado",
+		"100":  "excepcion",
+		"1033": "excepcion",
+		"2108": "rechazo",
+		"3270": "rechazo",
+		"4252": "observacion",
+		"ERR":  "desconocido",
+	}
+	for code, want := range casesTipo {
+		if got := TipoCodigoSUNAT(code); got != want {
+			t.Errorf("TipoCodigoSUNAT(%q) = %q, want %q", code, got, want)
+		}
+	}
+	if got := MensajeSUNAT("2108"); got == "2108" || got == "" {
+		t.Errorf("MensajeSUNAT(2108) no enriquecido: %q", got)
+	}
+	if got := MensajeSUNAT(`{"code":2108}`); got == `{"code":2108}` {
+		t.Errorf("MensajeSUNAT JSON sin message no enriquecido: %q", got)
+	}
+}

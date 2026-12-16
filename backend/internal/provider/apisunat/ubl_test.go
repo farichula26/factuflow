@@ -172,3 +172,31 @@ func primeraDiferencia(want, got string) string {
 	}
 	return "difieren solo en espacios"
 }
+
+func TestBuildDocumentBodyClienteDireccion(t *testing.T) {
+	c := domain.Comprobante{
+		Tipo: domain.TipoFactura, Serie: "F001", Correlativo: 1, Moneda: "PEN", FormaPago: "Contado",
+		FechaEmision: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+		Cliente:      domain.Cliente{TipoDoc: "6", NumDoc: "20100066603", Nombre: "CLIENTE SAC", Direccion: "AV. AREQUIPA 1234, LIMA"},
+		Items:        []domain.Item{item("SERVICIO", "1", "100.00", "", domain.AfectacionGravado)},
+	}
+	tot, err := c.Validar(dec("0.18"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conDir, err := BuildDocumentBody(c, tot, emisorSandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(conDir), `"AV. AREQUIPA 1234, LIMA"`) || strings.Count(string(conDir), `"cac:RegistrationAddress"`) != 2 {
+		t.Fatalf("esperaba RegistrationAddress en proveedor y cliente: %s", conDir)
+	}
+	c.Cliente.Direccion = ""
+	sinDir, err := BuildDocumentBody(c, tot, emisorSandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(sinDir), `"cac:RegistrationAddress"`) != 1 {
+		t.Fatalf("sin dirección del cliente solo debe existir 1 RegistrationAddress: %s", sinDir)
+	}
+}

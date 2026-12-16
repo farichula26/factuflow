@@ -29,9 +29,16 @@ func (r *Relay) Run(ctx context.Context) {
 	}
 	t := time.NewTicker(iv)
 	defer t.Stop()
+	var ultimaPurga time.Time
 	for {
 		if err := r.publicar(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("relay outbox: se reintentará", "err", err)
+		}
+		if time.Since(ultimaPurga) >= time.Hour { // ~1 fila por emisión: sin purga la tabla crece para siempre
+			ultimaPurga = time.Now()
+			if _, err := r.Repo.PurgarOutbox(ctx, 7*24*time.Hour, 10_000); err != nil && ctx.Err() == nil {
+				slog.Warn("purgar outbox", "err", err) // no frena la publicación
+			}
 		}
 		select {
 		case <-ctx.Done():

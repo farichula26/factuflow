@@ -93,9 +93,12 @@ func nuevoServer(t *testing.T) (*Server, *mock.Mock) {
 		AdminUser: "admin", AdminPasswordHash: string(hash), SessionSecret: strings.Repeat("k", 32),
 		EmisorRUC: "20123456789", EmisorRazonSocial: "EMISOR SAC", EmisorDireccion: "AV. LIMA 123", EmisorUbigeo: "150101",
 		IGVTasa: decimal.RequireFromString("0.18"), APISUNATEnv: "DESARROLLO", APISUNATBaseURL: "https://back.apisunat.com",
+		ArchiveDir: t.TempDir(),
 	}
 	m := mock.New()
-	return New(cfg, testRepo(t), m, &Hub{}, nil), m
+	s := New(cfg, testRepo(t), m, &Hub{}, nil)
+	s.Hoy = func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, lima) }
+	return s, m
 }
 
 func do(t *testing.T, s *Server, method, path, body string, ck *http.Cookie) *httptest.ResponseRecorder {
@@ -381,7 +384,7 @@ func TestResilienciaInformaCaidaAPISUNAT(t *testing.T) {
 	s.Salud = &kafka.Salud{}
 	m.Caido = true
 	id := crearCPE(t, s, ck)
-	proc := &kafka.Processor{Store: s.Repo, Provider: m, Ladder: kafka.NewLadder([]time.Duration{time.Minute, time.Minute, time.Minute}), Salud: s.Salud}
+	proc := &kafka.Processor{Store: s.Repo, Provider: m, Ladder: kafka.NewLadder([]time.Duration{time.Minute, time.Minute, time.Minute}), Now: s.hoy, Salud: s.Salud}
 	if _, err := proc.Handle(context.Background(), kafka.Envelope{ComprobanteID: id, Op: "send"}); !errors.Is(err, kafka.ErrProveedorCaido) {
 		t.Fatalf("handle: %v", err)
 	}

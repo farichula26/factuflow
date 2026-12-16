@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { validarRUC } from './catalogos.ts';
+import { fechaLima } from './fechas.ts';
 import { calcularTotales, distribuirCuotas } from './totales.ts';
 import type { CPERequest } from './types.ts';
 
@@ -7,7 +9,7 @@ function facturaBase(): CPERequest {
 	return {
 		tipo: '01',
 		serie: 'F001',
-		fecha_emision: '2026-12-10',
+		fecha_emision: fechaLima(),
 		moneda: 'PEN',
 		cliente: { tipo_doc: '6', num_doc: '20100070970', nombre: 'ACME SAC' },
 		items: [
@@ -55,6 +57,20 @@ test('boleta >= S/ 700 rechaza cliente sin documento (tipo_doc 0)', () => {
 	assert.ok(res.errores.some((e) => e.includes('700')));
 });
 
+test('mismas reglas que el backend: DNI de 8 dígitos y fecha no futura', () => {
+	const req = facturaBase();
+	req.tipo = '03';
+	req.serie = 'B001';
+	req.cliente = { tipo_doc: '1', num_doc: '1234567', nombre: 'Ana' };
+	req.fecha_emision = '2999-01-01';
+	const res = calcularTotales(req, '0.18');
+	assert.ok(res.errores.some((e) => e.includes('DNI')));
+	assert.ok(res.errores.some((e) => e.includes('futura')));
+	req.cliente.num_doc = '12345678';
+	req.fecha_emision = fechaLima();
+	assert.equal(calcularTotales(req, '0.18').errores.length, 0);
+});
+
 test('distribuirCuotas cuadra al céntimo el neto pendiente', () => {
 	const cuotas = distribuirCuotas('100.00', 3, '2026-12-10');
 	assert.equal(cuotas.length, 3);
@@ -75,4 +91,27 @@ test('distribuirCuotas cuadra al céntimo el neto pendiente', () => {
 	const res = calcularTotales(req, '0.18');
 	assert.equal(res.totales.total, '100.01'.replace('100.01', '100.01')); // 84.75 * 1.18 = 100.01
 	assert.ok(res.errores.some((e) => e.includes('100.01')));
+});
+
+test('validarRUC, plazo máximo 2108, precio 10 decimales e IGV suma de líneas', () => {
+	assert.equal(validarRUC('20100070970'), true);
+	assert.equal(validarRUC('20123456789'), false);
+	assert.equal(validarRUC('30100070970'), false);
+
+	const req = facturaBase();
+	req.fecha_emision = '2026-12-01';
+	const vencida = calcularTotales(req, '0.18', '2026-12-10');
+	assert.ok(vencida.errores.some((e) => e.includes('3 días')));
+
+	req.fecha_emision = '2026-12-10';
+	req.items = [
+		{ descripcion: 'A', unidad: 'NIU', cantidad: '2.5', valor_unitario: '33.333333', descuento: '0.00', afectacion: '10' },
+		{ descripcion: 'B', unidad: 'NIU', cantidad: '1', valor_unitario: '10.02', descuento: '0.00', afectacion: '10' },
+		{ descripcion: 'C', unidad: 'NIU', cantidad: '1', valor_unitario: '10.02', descuento: '0.00', afectacion: '10' }
+	];
+	const ok = calcularTotales(req, '0.18', '2026-12-10');
+	assert.equal(ok.errores.length, 0);
+	assert.equal(ok.totales.lineas?.[0]?.precio_unitario, '39.332');
+	// Suma exacta de IGVs: 15.00 + 1.80 + 1.80 = 18.60
+	assert.equal(ok.totales.igv, '18.60');
 });

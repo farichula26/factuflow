@@ -109,6 +109,9 @@
 			<p>Fecha: {fecha(cpe.fecha_emision)}</p>
 			<p>Cliente: {docCliente(cpe.cliente.tipo_doc)} {cpe.cliente.num_doc}</p>
 			<p>{cpe.cliente.nombre}</p>
+			{#if cpe.cliente.direccion}
+				<p>Dir.: {cpe.cliente.direccion}</p>
+			{/if}
 			{#if data.documento_modificado}
 				<p>Modifica a: {data.documento_modificado}</p>
 				<p>Motivo: {cpe.referencia?.motivo_desc}</p>
@@ -148,7 +151,29 @@
 			</table>
 			<p>SON: {data.monto_letras}</p>
 			<p>Forma de pago: {cpe.forma_pago ?? 'Contado'}</p>
+			{#if cpe.forma_pago === 'Credito' && cpe.cuotas && cpe.cuotas.length > 0}
+				<p class="chico">Neto pendiente: {simbolo} {cpe.totales?.neto_pendiente}</p>
+				<table class="chico">
+					<tbody>
+						{#each cpe.cuotas as q (q.numero)}
+							<tr><td>Cuota {String(q.numero).padStart(3, '0')} · {fecha(q.vencimiento)}</td><td class="der">{simbolo} {q.monto}</td></tr>
+						{/each}
+					</tbody>
+				</table>
+			{/if}
+			{#if cpe.detraccion}
+				<p class="chico">Detracción ({cpe.detraccion.codigo} · {cpe.detraccion.porcentaje}%): S/ {cpe.totales?.detraccion} · Cta. BN {cpe.detraccion.cuenta_bn}</p>
+			{/if}
+			{#if cpe.retencion}
+				<p class="chico">Retención ({cpe.retencion.porcentaje}%): {simbolo} {cpe.totales?.retencion} · Neto: {simbolo} {cpe.totales?.neto_pendiente}</p>
+			{/if}
+			{#if cpe.percepcion}
+				<p class="chico">Percepción ({cpe.percepcion.porcentaje}%): {simbolo} {cpe.totales?.percepcion} · Total c/ perc.: {simbolo} {cpe.totales?.total_con_percepcion}</p>
+			{/if}
 			<div class="qr-centro"><QR texto={data.qr_texto} size="26mm" /></div>
+			{#if data.digest_value}
+				<p class="centro chico">Hash: {data.digest_value}</p>
+			{/if}
 			<p class="centro chico">{data.leyenda}</p>
 			{#if data.correo_enmascarado}
 				<p class="centro chico">El comprobante oficial se enviará a: {data.correo_enmascarado}</p>
@@ -171,6 +196,9 @@
 			<dl class="a4-datos">
 				<div><dt>Cliente</dt><dd>{cpe.cliente.nombre}</dd></div>
 				<div><dt>{docCliente(cpe.cliente.tipo_doc)}</dt><dd>{cpe.cliente.num_doc}</dd></div>
+				{#if cpe.cliente.direccion}
+					<div class="a4-dir"><dt>Dirección</dt><dd>{cpe.cliente.direccion}</dd></div>
+				{/if}
 				<div><dt>Fecha de emisión</dt><dd>{fecha(cpe.fecha_emision)}</dd></div>
 				<div><dt>Moneda</dt><dd>{cpe.moneda === 'USD' ? 'Dólares americanos' : 'Soles'}</dd></div>
 				<div><dt>Forma de pago</dt><dd>{cpe.forma_pago ?? 'Contado'}</dd></div>
@@ -208,9 +236,40 @@
 					<QR texto={data.qr_texto} size="28mm" />
 					<div>
 						<p class="a4-letras">Son: {data.monto_letras}</p>
+						{#if data.digest_value}
+							<p class="num">Resumen / Hash: {data.digest_value}</p>
+						{/if}
 						<p>{data.leyenda}</p>
 						{#if data.correo_enmascarado}
 							<p>El comprobante oficial se enviará a: {data.correo_enmascarado}</p>
+						{/if}
+						{#if cpe.detraccion}
+							<p>
+								Operación sujeta a Detracción ({cpe.detraccion.codigo} · {cpe.detraccion.porcentaje}%):
+								S/ {cpe.totales?.detraccion} · Cta. Banco de la Nación {cpe.detraccion.cuenta_bn}
+							</p>
+						{/if}
+						{#if cpe.retencion}
+							<p>Retención ({cpe.retencion.porcentaje}%): {simbolo} {cpe.totales?.retencion}</p>
+						{/if}
+						{#if cpe.percepcion}
+							<p>Percepción ({cpe.percepcion.porcentaje}%): {simbolo} {cpe.totales?.percepcion}</p>
+						{/if}
+						{#if cpe.forma_pago === 'Credito' && cpe.cuotas && cpe.cuotas.length > 0}
+							<table class="a4-cuotas">
+								<thead>
+									<tr><th>Cuota</th><th>Vencimiento</th><th class="der">Monto ({simbolo})</th></tr>
+								</thead>
+								<tbody>
+									{#each cpe.cuotas as q (q.numero)}
+										<tr>
+											<td class="num">{String(q.numero).padStart(3, '0')}</td>
+											<td class="num">{fecha(q.vencimiento)}</td>
+											<td class="der num">{q.monto}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
 						{/if}
 					</div>
 				</div>
@@ -230,6 +289,12 @@
 						{/if}
 						<tr><th>IGV</th><td class="num">{cpe.totales?.igv}</td></tr>
 						<tr class="a4-total"><th>Total {simbolo}</th><td class="num">{cpe.totales?.total}</td></tr>
+						{#if distintoDeCero(cpe.totales?.percepcion)}
+							<tr><th>Total c/ percepción</th><td class="num">{cpe.totales?.total_con_percepcion}</td></tr>
+						{/if}
+						{#if cpe.detraccion || cpe.retencion || cpe.percepcion || cpe.forma_pago === 'Credito'}
+							<tr><th>Neto pendiente</th><td class="num">{cpe.totales?.neto_pendiente}</td></tr>
+						{/if}
 					</tbody>
 				</table>
 			</div>
@@ -393,8 +458,24 @@
 	.a4-datos div:first-child {
 		grid-column: span 2;
 	}
-	.a4-datos .a4-motivo {
+	.a4-datos .a4-motivo,
+	.a4-datos .a4-dir {
 		grid-column: span 2;
+	}
+	.a4-cuotas {
+		width: 100%;
+		margin-top: 2.5mm;
+		border-collapse: collapse;
+		font-size: 8pt;
+	}
+	.a4-cuotas th,
+	.a4-cuotas td {
+		padding: 1mm 1.5mm;
+		border-bottom: 1px solid var(--border-subtle);
+		text-align: left;
+	}
+	.a4-cuotas .der {
+		text-align: right;
 	}
 	.a4-datos dt {
 		font-size: 8.5pt;

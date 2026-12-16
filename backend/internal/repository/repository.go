@@ -50,6 +50,7 @@ type Serie struct {
 
 type Cambios struct {
 	ProviderDocumentID, XMLURL, CDRURL *string
+	ArchivosEstado, DigestValue        *string
 	Notas, Faults                      []byte
 	PrimerPollAt                       *time.Time
 }

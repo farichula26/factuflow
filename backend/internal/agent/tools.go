@@ -733,6 +733,28 @@ func buildTools(deps Deps) ([]tool.BaseTool, error) {
 				default:
 					recomendacion = fmt.Sprintf("Estado actual %s: no requiere acción de recuperación.", c.Estado)
 				}
+				seenCod := map[string]bool{}
+				var codigosSUNAT []map[string]string
+				addCod := func(raw string) {
+					norm := domain.NormalizarCodigoSUNAT(raw)
+					if norm == "" || seenCod[norm] {
+						return
+					}
+					seenCod[norm] = true
+					codigosSUNAT = append(codigosSUNAT, map[string]string{
+						"codigo":              norm,
+						"tipo":                domain.TipoCodigoSUNAT(norm),
+						"descripcion_oficial": domain.DescripcionCodigoSUNAT(norm),
+					})
+				}
+				for _, cod := range domain.CodigosSUNAT(append(append([]string{}, c.Faults...), c.Notas...)) {
+					addCod(cod)
+				}
+				for _, it := range intentos {
+					for _, cod := range it.Codigos {
+						addCod(cod)
+					}
+				}
 				return map[string]any{
 					"comprobante_id":   c.ID,
 					"file_name":        fn,
@@ -742,6 +764,7 @@ func buildTools(deps Deps) ([]tool.BaseTool, error) {
 					"moneda":           c.Moneda,
 					"faults":           c.Faults,
 					"notas":            c.Notas,
+					"codigos_sunat":    codigosSUNAT,
 					"intentos":         intentos,
 					"recomendacion":    recomendacion,
 				}, fmt.Sprintf("%s en estado %s (%d intentos)", fn, c.Estado, len(intentos)), nil

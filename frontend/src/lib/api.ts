@@ -16,6 +16,12 @@ import type {
 	ValidacionDTO
 } from './types';
 
+// Una clave por borrador: si la respuesta de POST /api/cpe se pierde y el usuario reintenta, el backend devuelve el
+// mismo CPE en vez de reservar otro número. getRandomValues y no randomUUID: este no existe fuera de HTTPS/localhost.
+export function nuevaClaveIdempotencia(): string {
+	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class ApiError extends Error {
 	status: number;
 	campo?: string;
@@ -133,9 +139,10 @@ export const api = {
 
 	obtenerCPE: (id: string) => apiFetch<CPEResponse>(`/api/cpe/${id}`),
 
-	crearCPE: (req: CPERequest) =>
+	crearCPE: (req: CPERequest, claveIdempotencia: string) =>
 		apiFetch<{ id: string; file_name: string; estado: string; totales: TotalesDTO; impresion: ImpresionDTO }>('/api/cpe', {
 			method: 'POST',
+			headers: { 'Idempotency-Key': claveIdempotencia },
 			body: JSON.stringify(req)
 		}),
 
@@ -159,7 +166,10 @@ export const api = {
 	conteoCPE: () => apiFetch<Record<string, number>>('/api/cpe/conteo'),
 
 	reenviarDLQ: () =>
-		apiFetch<{ reencolados: number; fallidos: number }>('/api/cpe/reenviar-dlq', { method: 'POST', body: '{}' }),
+		apiFetch<{ reencolados: number; fallidos: number; vencidos?: number }>('/api/cpe/reenviar-dlq', {
+			method: 'POST',
+			body: '{}'
+		}),
 
 	integraciones: () => apiFetch<APIKeyDTO[]>('/api/integraciones'),
 

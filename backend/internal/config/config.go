@@ -28,6 +28,8 @@ type Config struct {
 	GeminiAPIKey, GeminiModel string
 
 	SunatClientID, SunatClientSecret, SunatRUC string
+
+	ArchiveDir string
 }
 
 var (
@@ -62,6 +64,7 @@ func Load() (Config, error) {
 		SunatClientID:        strings.TrimSpace(os.Getenv("SUNAT_CLIENT_ID")),
 		SunatClientSecret:    strings.TrimSpace(os.Getenv("SUNAT_CLIENT_SECRET")),
 		SunatRUC:             strings.TrimSpace(getenv("SUNAT_RUC", os.Getenv("SUNAT_API_RUC"))),
+		ArchiveDir:           strings.TrimSpace(getenv("ARCHIVE_DIR", "./storage/cpe")),
 	}
 
 	for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET"} {
@@ -85,6 +88,9 @@ func Load() (Config, error) {
 	}
 	if c.SunatRUC != "" && !rucRe.MatchString(c.SunatRUC) {
 		return Config{}, fmt.Errorf("SUNAT_RUC debe tener 11 dígitos")
+	}
+	if c.APISUNATEnv != "DESARROLLO" && c.APISUNATEnv != "PRODUCCION" {
+		return Config{}, fmt.Errorf("APISUNAT_ENV debe ser DESARROLLO o PRODUCCION")
 	}
 	if len(c.SessionSecret) < 32 {
 		return Config{}, fmt.Errorf("SESSION_SECRET debe tener al menos 32 bytes")

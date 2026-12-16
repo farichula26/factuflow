@@ -42,6 +42,9 @@ func TestLoad(t *testing.T) {
 			if !reflect.DeepEqual(c.RetryDelays, []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute}) {
 				t.Errorf("RetryDelays = %v", c.RetryDelays)
 			}
+			if c.ArchiveDir != "./storage/cpe" {
+				t.Errorf("ArchiveDir = %q", c.ArchiveDir)
+			}
 		}},
 		{name: "falta DATABASE_URL", mut: func(e map[string]string) { delete(e, "DATABASE_URL") }, wantErr: "DATABASE_URL"},
 		{name: "RETRY_DELAYS válido", mut: func(e map[string]string) { e["RETRY_DELAYS"] = "2s,3s,4s" }, check: func(t *testing.T, c Config) {
@@ -70,6 +73,13 @@ func TestLoad(t *testing.T) {
 			}
 		}},
 		{name: "SUNAT_RUC inválido", mut: func(e map[string]string) { e["SUNAT_RUC"] = "123" }, wantErr: "SUNAT_RUC"},
+		{name: "APISUNAT_ENV desconocido", mut: func(e map[string]string) { e["APISUNAT_ENV"] = "PROD" }, wantErr: "APISUNAT_ENV"},
+		{name: "APISUNAT_ENV PRODUCCION", mut: func(e map[string]string) { e["APISUNAT_ENV"] = "PRODUCCION" }},
+		{name: "ARCHIVE_DIR personalizado", mut: func(e map[string]string) { e["ARCHIVE_DIR"] = "/var/lib/factuya/cpe" }, check: func(t *testing.T, c Config) {
+			if c.ArchiveDir != "/var/lib/factuya/cpe" {
+				t.Errorf("ArchiveDir = %q", c.ArchiveDir)
+			}
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -80,7 +90,7 @@ func TestLoad(t *testing.T) {
 			if tt.mut != nil {
 				tt.mut(env)
 			}
-			for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET", "RETRY_DELAYS", "IGV_TASA", "SUNAT_CLIENT_ID", "SUNAT_RUC", "SUNAT_API_RUC"} {
+			for _, k := range []string{"DATABASE_URL", "KAFKA_BROKERS", "EMISOR_RUC", "EMISOR_RAZON_SOCIAL", "EMISOR_DIRECCION", "EMISOR_UBIGEO", "APISUNAT_PERSONA_ID", "APISUNAT_PERSONA_TOKEN", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET", "RETRY_DELAYS", "IGV_TASA", "SUNAT_CLIENT_ID", "SUNAT_RUC", "SUNAT_API_RUC", "APISUNAT_ENV", "ARCHIVE_DIR"} {
 				t.Setenv(k, env[k]) // ausente => ""
 			}
 			c, err := Load()

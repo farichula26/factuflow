@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/farid/factuflow/internal/provider"
 )
@@ -43,6 +44,34 @@ func TestSendOK(t *testing.T) {
 	id, err := c.Send(context.Background(), "F-1", []byte(`{"a":1}`), "")
 	if err != nil || id != "doc-1" {
 		t.Fatalf("id=%q err=%v", id, err)
+	}
+}
+
+// Postgres rechaza UTF-8 inválido en text y NUL en text/jsonb: un texto así de APISUNAT no se podría guardar en
+// intentos y el consumidor reintentaría el registro para siempre, bloqueando la cola.
+func TestTextosAptosParaPostgres(t *testing.T) {
+	apto := func(s string) bool { return utf8.ValidString(s) && !strings.Contains(s, "\x00") }
+	_, c := newTS(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getById") {
+			w.Write([]byte(`{"_id":"d","status":"RECHAZADO","faults":["2017 Numeración\u0000"],"notes":[{"code":"4000\u0000"}]}`))
+			return
+		}
+		w.WriteHeader(400)
+		w.Write([]byte("Numeraci\xf3n\x00 repetida")) // Latin-1 y NUL desde un proxy
+	})
+	_, err := c.Send(context.Background(), "F-1", []byte(`{}`), "")
+	var re *provider.RejectedError
+	if !errors.As(err, &re) || !apto(re.Detail) || !apto(err.Error()) {
+		t.Fatalf("detalle no apto: %q", err)
+	}
+	d, err := c.Get(context.Background(), "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(d.Faults, d.Notes...) {
+		if !apto(s) {
+			t.Errorf("fault/nota no apta: %q", s)
+		}
 	}
 }
 
@@ -130,23 +159,23 @@ func TestFindBySerieNumero(t *testing.T) {
 	if err != nil || d != nil {
 		t.Fatalf("d=%v err=%v", d, err)
 	}
-	resp = `[{"_id":"abc","status":"ACEPTADO","fileName":"F-7"}]`
+	resp = `[{"_id":"abc","status":"ACEPTADO","fileName":"20100066603-01-F001-00000007"}]`
 	d, err = c.FindBySerieNumero(context.Background(), "01", "F001", 7)
 	if err != nil || d == nil || d.ID != "abc" || d.Status != provider.Aceptado {
 		t.Fatalf("d=%v err=%v", d, err)
 	}
 	// forma real observada en el sandbox: getAll devuelve "id" (no "_id" ni "documentId")
-	resp = `[{"id":"real","status":"ACEPTADO","fileName":"F-7"}]`
+	resp = `[{"id":"real","status":"ACEPTADO","fileName":"20100066603-01-F001-00000007"}]`
 	d, err = c.FindBySerieNumero(context.Background(), "01", "F001", 7)
 	if err != nil || d == nil || d.ID != "real" {
 		t.Fatalf("[id]: d=%v err=%v", d, err)
 	}
-	resp = `[{"_id":"exc","status":"EXCEPCION","fileName":"F-7"},{"_id":"pen","status":"PENDIENTE","fileName":"F-7"}]`
+	resp = `[{"_id":"otro","status":"ACEPTADO","fileName":"20100066603-01-F001-00000008"},{"_id":"exc","status":"EXCEPCION","fileName":"20100066603-01-F001-00000007"},{"_id":"pen","status":"PENDIENTE","fileName":"20100066603-01-F001-00000007"}]`
 	d, err = c.FindBySerieNumero(context.Background(), "01", "F001", 7)
 	if err != nil || d == nil || d.ID != "pen" || d.Status != provider.Pendiente {
 		t.Fatalf("[EXCEPCION, PENDIENTE]: d=%v err=%v", d, err)
 	}
-	resp = `[{"_id":"exc","status":"EXCEPCION","fileName":"F-7"}]`
+	resp = `[{"_id":"exc","status":"EXCEPCION","fileName":"20100066603-01-F001-00000007"}]`
 	d, err = c.FindBySerieNumero(context.Background(), "01", "F001", 7)
 	if err != nil || d != nil {
 		t.Fatalf("[EXCEPCION]: d=%v err=%v", d, err)

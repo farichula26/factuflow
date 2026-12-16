@@ -414,6 +414,30 @@ func TestPendientesOutboxSkipLocked(t *testing.T) {
 	}
 }
 
+func TestPurgarOutboxSoloPublicadosAntiguos(t *testing.T) {
+	r, pool := nuevoRepo(t)
+	ctx := context.Background()
+	c, tot := muestra()
+	for i := 0; i < 3; i++ {
+		if _, err := crear(r, c, tot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 3 filas: publicada hace 8 días, publicada recién y pendiente.
+	if _, err := pool.Exec(ctx, `UPDATE outbox SET published_at = CASE
+		WHEN id = (SELECT min(id) FROM outbox) THEN now() - interval '8 days'
+		WHEN id = (SELECT max(id) FROM outbox) THEN NULL ELSE now() END`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := r.PurgarOutbox(ctx, 7*24*time.Hour, 100)
+	if err != nil || n != 1 {
+		t.Fatalf("purgadas = %d, err %v; want 1", n, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM outbox WHERE published_at IS NULL`); n != 1 {
+		t.Fatalf("pendientes = %d; la purga no debe tocarlos", n)
+	}
+}
+
 func TestReclamar(t *testing.T) {
 	r, _ := nuevoRepo(t)
 	ctx := context.Background()

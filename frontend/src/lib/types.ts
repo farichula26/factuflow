@@ -28,6 +28,7 @@ export interface ClienteDTO {
 	num_doc: string;
 	nombre: string;
 	email?: string;
+	direccion?: string;
 }
 
 export interface ItemDTO {
@@ -151,6 +152,8 @@ export interface CPEResponse {
 	tiene_pdf: boolean;
 	tiene_xml: boolean;
 	tiene_cdr: boolean;
+	digest_value?: string;
+	archivos_estado?: string;
 	totales?: TotalesDTO;
 	intentos?: IntentoDTO[];
 	faults?: string[];
@@ -167,6 +170,7 @@ export interface ImpresionDTO {
 	comprobante: CPEResponse;
 	monto_letras: string;
 	qr_texto: string;
+	digest_value?: string;
 	leyenda: string;
 	correo_enmascarado?: string;
 	documento_modificado?: string;
@@ -229,6 +233,7 @@ export interface EstadisticasResponse {
 	totales: PeriodoEstDTO & { tasa_aceptacion: number | null };
 	errores: {
 		codigo: string;
+		descripcion_oficial?: string;
 		tipo: 'rechazo' | 'excepcion' | 'observacion';
 		cantidad: number;
 		comprobantes: number;

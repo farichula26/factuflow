@@ -1,13 +1,16 @@
 package handler
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,24 +18,21 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/farid/factuflow/internal/archiver"
 	"github.com/farid/factuflow/internal/domain"
 	"github.com/farid/factuflow/internal/kafka"
-	"github.com/farid/factuflow/internal/provider/apisunat"
 	"github.com/farid/factuflow/internal/repository"
+	"github.com/farid/factuflow/internal/xmlutils"
 )
 
 var topicEmit = kafka.Colas[0].Topic // cpe.emit
-
-func (s *Server) emisor() apisunat.Emisor {
-	return apisunat.Emisor{RUC: s.Cfg.EmisorRUC, RazonSocial: s.Cfg.EmisorRazonSocial, Direccion: s.Cfg.EmisorDireccion, Ubigeo: s.Cfg.EmisorUbigeo}
-}
 
 func (s *Server) crearCPE(w http.ResponseWriter, r *http.Request) {
 	var req CPERequest
 	if !readJSON(w, r, &req) {
 		return
 	}
-	c, err := req.comprobante()
+	c, err := req.comprobante(s.hoy())
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -47,9 +47,9 @@ func (s *Server) crearCPE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, errCampo{"Idempotency-Key", "Idempotency-Key admite hasta 100 caracteres"})
 		return
 	}
-	em := s.emisor()
-	out, err := s.Repo.CrearComprobante(r.Context(), c, t, em.RUC,
-		func(c domain.Comprobante) ([]byte, error) { return apisunat.BuildDocumentBody(c, t, em) }, topicEmit, kafka.PayloadEnvio)
+	ruc := s.Cfg.EmisorRUC
+	out, err := s.Repo.CrearComprobante(r.Context(), c, t, ruc,
+		func(c domain.Comprobante) ([]byte, error) { return s.buildBody(c, t) }, topicEmit, kafka.PayloadEnvio)
 	if errors.Is(err, domain.ErrNoEncontrado) {
 		writeErr(w, r, errCampo{"serie", fmt.Sprintf("la serie %s-%s no está registrada", c.Tipo, c.Serie)})
 		return
@@ -60,7 +60,7 @@ func (s *Server) crearCPE(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"id": prev.ID, "file_name": domain.FileName(em.RUC, prev.Tipo, prev.Serie, prev.Correlativo),
+		writeJSON(w, http.StatusOK, map[string]any{"id": prev.ID, "file_name": domain.FileName(ruc, prev.Tipo, prev.Serie, prev.Correlativo),
 			"estado": prev.Estado, "totales": totalesDTO(pt), "impresion": s.impresion(prev, pt)})
 		return
 	}
@@ -68,7 +68,7 @@ func (s *Server) crearCPE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	fn := domain.FileName(em.RUC, out.Tipo, out.Serie, out.Correlativo)
+	fn := domain.FileName(ruc, out.Tipo, out.Serie, out.Correlativo)
 	s.Hub.Publish(kafka.Evento{ComprobanteID: out.ID, FileName: fn, Estado: out.Estado, Detalle: "crear", At: time.Now()})
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": out.ID, "file_name": fn, "estado": out.Estado, "totales": totalesDTO(t),
 		"impresion": s.impresion(out, t)})
@@ -89,7 +89,7 @@ func (s *Server) editarCPE(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, fmt.Errorf("solo se edita en ERROR o EXCEPCION, está en %s: %w", prev.Estado, domain.ErrEstadoInvalido))
 		return
 	}
-	c, err := req.comprobante()
+	c, err := req.comprobante(s.hoy())
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -104,7 +104,7 @@ func (s *Server) editarCPE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.ID, c.Correlativo = id, prev.Correlativo
-	body, err := apisunat.BuildDocumentBody(c, t, s.emisor())
+	body, err := s.buildBody(c, t)
 	if err != nil {
 		writeErr(w, r, fmt.Errorf("construir documentBody: %w", err))
 		return
@@ -120,6 +120,17 @@ func (s *Server) editarCPE(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) reenviarCPE(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	c, _, err := s.Repo.Obtener(r.Context(), id)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	if c.Estado == domain.EstadoError || c.Estado == domain.EstadoExcepcion || (c.Estado == domain.EstadoDLQ && c.ProviderDocumentID == "") {
+		if err := domain.ValidarPlazoEmision(c.Tipo, c.FechaEmision, s.hoy()); err != nil {
+			writeErr(w, r, errCampo{"fecha_emision", err.Error() + "; edite la fecha antes de reenviar"})
+			return
+		}
+	}
 	desde := []domain.Estado{domain.EstadoError, domain.EstadoExcepcion, domain.EstadoDLQ}
 	if err := s.Repo.Reencolar(r.Context(), id, desde, topicEmit, kafka.PayloadEnvio(id, "")); err != nil {
 		writeErr(w, r, err)
@@ -132,7 +143,7 @@ func (s *Server) reenviarCPE(w http.ResponseWriter, r *http.Request) {
 // reenviarDLQ: POST /api/cpe/reenviar-dlq reencola los CPE en DLQ, el más antiguo primero, conservando su número.
 // shortcut: 500 por llamada, paginar si una caída deja más en DLQ
 func (s *Server) reenviarDLQ(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.Repo.IDsEnEstado(r.Context(), domain.EstadoDLQ, 500)
+	ids, vencidos, err := s.Repo.IDsDLQParaReenvio(r.Context(), s.hoy(), 500)
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -149,7 +160,7 @@ func (s *Server) reenviarDLQ(w http.ResponseWriter, r *http.Request) {
 		reencolados++
 		s.Hub.Publish(kafka.Evento{ComprobanteID: id, Estado: domain.EstadoEncolado, Detalle: "reenvio", At: time.Now()})
 	}
-	writeJSON(w, http.StatusAccepted, map[string]int{"reencolados": reencolados, "fallidos": fallidos})
+	writeJSON(w, http.StatusAccepted, map[string]int{"reencolados": reencolados, "fallidos": fallidos, "vencidos": vencidos})
 }
 
 func (s *Server) obtenerCPE(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +259,7 @@ func (s *Server) listarCPE(w http.ResponseWriter, r *http.Request) {
 
 var (
 	codigoSUNATRe    = regexp.MustCompile(`^[0-9]{4}$`)
-	resultadosFiltro = map[string]bool{"rechazado": true, "excepcion": true, "transitorio": true, "ambiguo": true, "dlq": true, "adoptado": true}
+	resultadosFiltro = map[string]bool{"rechazado": true, "excepcion": true, "transitorio": true, "ambiguo": true, "dlq": true, "adoptado": true, "plazo_vencido": true}
 )
 
 var estadosValidos = map[domain.Estado]bool{domain.EstadoEncolado: true, domain.EstadoEnviando: true, domain.EstadoPendiente: true,
@@ -299,7 +310,7 @@ func (s *Server) pdfCPE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// archivoCPE descarga el XML o el CDR desde la URL que APISUNAT devolvió (proxy con guarda SSRF).
+// archivoCPE sirve XML o CDR en cascada: PostgreSQL → Disco local → Proxy HTTP APISUNAT (con guarda SSRF).
 func (s *Server) archivoCPE(cual string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, _, err := s.Repo.Obtener(r.Context(), chi.URLParam(r, "id"))
@@ -307,9 +318,67 @@ func (s *Server) archivoCPE(cual string) http.HandlerFunc {
 			writeErr(w, r, err)
 			return
 		}
-		raw, prefijo := c.XMLURL, ""
+		baseFn := domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo)
+		prefijo := ""
 		if cual == "cdr" {
-			raw, prefijo = c.CDRURL, "R-"
+			prefijo = "R-"
+		}
+		servirBytes := func(filename string, data []byte) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+			if _, err := w.Write(data); err != nil {
+				slog.Warn("escribir "+cual, "comprobante_id", c.ID, "err", err)
+			}
+		}
+
+		// Nivel 1: PostgreSQL
+		arch, err := s.Repo.ObtenerArchivoComprobante(r.Context(), c.ID)
+		if err != nil {
+			slog.Warn("leer archivo pg", "comprobante_id", c.ID, "err", err)
+		}
+		if arch != nil {
+			if cual == "xml" && len(arch.XMLGzip) > 0 {
+				plain, err := xmlutils.GzipDecompress(arch.XMLGzip)
+				if err == nil {
+					servirBytes(baseFn+".xml", plain)
+					return
+				}
+				slog.Warn("descomprimir xml pg", "comprobante_id", c.ID, "err", err)
+			}
+			if cual == "cdr" && len(arch.CDRBytes) > 0 {
+				ext := cmp.Or(arch.CDRExt, ".zip")
+				servirBytes(prefijo+baseFn+ext, arch.CDRBytes)
+				return
+			}
+		}
+
+		// Nivel 2: Disco local
+		if s.Cfg.ArchiveDir != "" {
+			dir := archiver.DiskDir(s.Cfg.ArchiveDir, c.FechaEmision)
+			var candidatos []string
+			if cual == "xml" {
+				if arch != nil && arch.XMLDiskPath != "" {
+					candidatos = append(candidatos, arch.XMLDiskPath)
+				}
+				candidatos = append(candidatos, filepath.Join(dir, baseFn+".xml"))
+			} else {
+				if arch != nil && arch.CDRDiskPath != "" {
+					candidatos = append(candidatos, arch.CDRDiskPath)
+				}
+				candidatos = append(candidatos, filepath.Join(dir, prefijo+baseFn+".zip"), filepath.Join(dir, prefijo+baseFn+".xml"))
+			}
+			for _, p := range candidatos {
+				if data, err := os.ReadFile(p); err == nil && len(data) > 0 {
+					servirBytes(filepath.Base(p), data)
+					return
+				}
+			}
+		}
+
+		// Nivel 3: Fallback Proxy APISUNAT
+		raw := c.XMLURL
+		if cual == "cdr" {
+			raw = c.CDRURL
 		}
 		if raw == "" {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "el comprobante aún no tiene " + cual})
@@ -341,7 +410,7 @@ func (s *Server) archivoCPE(cual string) http.HandlerFunc {
 		if ext == "" {
 			ext = ".xml"
 		}
-		fn := prefijo + domain.FileName(s.Cfg.EmisorRUC, c.Tipo, c.Serie, c.Correlativo) + ext
+		fn := prefijo + baseFn + ext
 		// Contenido de terceros servido desde nuestro origen: siempre descarga, nunca render.
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fn))

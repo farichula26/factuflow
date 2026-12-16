@@ -32,12 +32,18 @@ func New(baseURL, personaID, personaToken string, hc *http.Client) *Client {
 	return &Client{strings.TrimRight(baseURL, "/"), personaID, personaToken, hc}
 }
 
-// redact quita el token de cualquier texto de error (net/http incluye la URL completa).
+// redact quita el token de cualquier texto de error (net/http incluye la URL completa) y lo deja apto para Postgres.
 func (c *Client) redact(s string) string {
 	if c.token == "" {
-		return s
+		return limpio(s)
 	}
-	return strings.ReplaceAll(s, c.token, "***")
+	return limpio(strings.ReplaceAll(s, c.token, "***"))
+}
+
+// limpio quita lo que Postgres no guarda (UTF-8 inválido en text, NUL en text y jsonb): un texto de APISUNAT que
+// no se puede insertar en intentos dejaría al consumidor reintentando ese registro para siempre.
+func limpio(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "�")
 }
 
 type cancelCloser struct {
@@ -174,7 +180,7 @@ func tolerant(raws []json.RawMessage) []string {
 		if json.Unmarshal(r, &s) != nil {
 			s = string(r)
 		}
-		out = append(out, s)
+		out = append(out, limpio(s))
 	}
 	return out
 }
@@ -209,12 +215,17 @@ func (c *Client) FindBySerieNumero(ctx context.Context, tipo, serie string, nume
 	if err := c.call(ctx, http.MethodGet, "/documents/getAll", q, nil, false, &ds); err != nil {
 		return nil, err
 	}
+	sufijo := fmt.Sprintf("-%s-%s-%08d", tipo, serie, numero)
 	// EXCEPCION no tiene valor legal ni consume el número: se ignora para poder reenviar el CPE corregido.
 	for _, dj := range ds {
-		if dj.Status != provider.Excepcion {
-			d := dj.doc()
-			return &d, nil
+		if dj.Status == provider.Excepcion {
+			continue
 		}
+		if dj.FileName != "" && !strings.HasSuffix(dj.FileName, sufijo) {
+			continue
+		}
+		d := dj.doc()
+		return &d, nil
 	}
 	return nil, nil
 }
