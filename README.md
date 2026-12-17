@@ -22,7 +22,7 @@ Backend en Go + Postgres + Kafka; frontend SvelteKit 5 + Tailwind.
 1. **Clonar**
 
    ```bash
-   git clone https://github.com/<tu-usuario>/factuflow.git
+   git clone https://github.com/farichula26/factuflow.git
    cd factuflow
    ```
 
