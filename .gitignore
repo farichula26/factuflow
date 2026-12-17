@@ -7,3 +7,8 @@ backend/bin/
 storage/
 backend/storage/
 .superpowers/
+backend/api
+docs/
+documentos/
+.impeccable/
+CLAUDE.md
